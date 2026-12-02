@@ -1,17 +1,36 @@
+import MapKit
 import MapLibre
 import SwiftUI
 
-/// Handle on the MapLibre view for the rest of the app: camera moves, zoom, north.
+/// Which map draws the city: ours (EGO TEAM studio tiles via MapLibre) or Apple Maps. Picked in Navigation.
+enum MapEngine: String { case corsa, apple }
+
+/// Handle on whichever map is showing: camera moves, zoom, north. Both engines go through here.
 @MainActor @Observable
 final class MapController {
+    var engine: MapEngine = MapEngine(rawValue: UserDefaults.standard.string(forKey: "mapEngine") ?? "") ?? .corsa {
+        didSet {
+            UserDefaults.standard.set(engine.rawValue, forKey: "mapEngine")
+            if engine == .apple { appleCamera = .region(region(center: center, zoom: lastZoom)) }
+        }
+    }
     @ObservationIgnored weak var view: MLNMapView?
+    /// Apple Maps camera (SwiftUI Map binds to it).
+    var appleCamera: MapCameraPosition = .region(MKCoordinateRegion(center: belgrade, latitudinalMeters: 2500, longitudinalMeters: 2500))
     /// Map rotation in degrees, for the compass button.
     var direction: Double = 0
     /// Height the medium sheet covers; focused points are centred in what is left above it.
     @ObservationIgnored var mediumInset: CGFloat = 400
+    /// Visible map size, to turn zoom levels into Apple Maps regions.
+    @ObservationIgnored var viewSize = CGSize(width: 393, height: 800)
+    /// Last camera, kept across engine switches.
+    @ObservationIgnored var center = belgrade
+    @ObservationIgnored var lastZoom: Double = 14.5
+    /// Apple Maps can't tell our camera moves from the user's; this marks ours.
+    @ObservationIgnored var appleProgrammatic = true
     @ObservationIgnored private var pending: CLLocationCoordinate2D?
 
-    var zoomLevel: Double { view?.zoomLevel ?? 15 }
+    var zoomLevel: Double { engine == .corsa ? (view?.zoomLevel ?? lastZoom) : lastZoom }
 
     func attach(_ view: MLNMapView) {
         self.view = view
@@ -20,25 +39,59 @@ final class MapController {
 
     /// Puts a point in the middle of the map area the medium sheet leaves visible.
     func focus(_ c: CLLocationCoordinate2D) {
-        guard let view else { pending = c; return }
-        let zoom = max(view.zoomLevel, 16)
-        // MapLibre's world is 512 pt wide at zoom 0.
-        let metersPerPoint = 40_075_016.686 * cos(c.latitude * .pi / 180) / (512 * pow(2, zoom))
-        let shift = Double(mediumInset / 2) * metersPerPoint / 111_320
-        view.setCenter(.init(latitude: c.latitude - shift, longitude: c.longitude), zoomLevel: zoom, animated: true)
+        let zoom = max(zoomLevel, 16)
+        let shift = Double(mediumInset / 2) * metersPerPoint(c.latitude, zoom) / 111_320
+        move(to: .init(latitude: c.latitude - shift, longitude: c.longitude), zoom: zoom, animated: true)
     }
 
-    func center(on c: CLLocationCoordinate2D) {
-        view?.setCenter(c, zoomLevel: max(zoomLevel, 15), animated: true)
-    }
+    func center(on c: CLLocationCoordinate2D) { move(to: c, zoom: max(zoomLevel, 15), animated: true) }
 
-    func setZoom(_ level: Double) {
-        view?.setZoomLevel(min(max(level, 9), 19), animated: false)
-    }
+    func setZoom(_ level: Double) { move(to: nil, zoom: min(max(level, 9), 19), animated: false) }
 
-    func resetNorth() { view?.resetNorth() }
+    func resetNorth() {
+        switch engine {
+        case .corsa: view?.resetNorth()
+        case .apple:
+            appleProgrammatic = true
+            withAnimation(.smooth) { appleCamera = .region(region(center: center, zoom: lastZoom)) }   // a region has no heading
+        }
+    }
 
     var userCoordinate: CLLocationCoordinate2D? { view?.userLocation?.location?.coordinate }
+
+    /// Apple Maps reports regions; keep zoom/center in MapLibre terms so both engines agree.
+    func appleCameraChanged(_ region: MKCoordinateRegion, heading: Double) {
+        center = region.center
+        direction = heading
+        let spanMeters = region.span.latitudeDelta * 111_320
+        if spanMeters > 0 {
+            lastZoom = log2(40_075_016.686 * cos(region.center.latitude * .pi / 180) * Double(viewSize.height) / (512 * spanMeters))
+        }
+    }
+
+    private func move(to c: CLLocationCoordinate2D?, zoom: Double, animated: Bool) {
+        switch engine {
+        case .corsa:
+            guard let view else { if let c { pending = c }; return }
+            if let c { view.setCenter(c, zoomLevel: zoom, animated: animated) } else { view.setZoomLevel(zoom, animated: animated) }
+        case .apple:
+            appleProgrammatic = true
+            lastZoom = zoom
+            let r = region(center: c ?? center, zoom: zoom)
+            if animated { withAnimation(.smooth) { appleCamera = .region(r) } } else { appleCamera = .region(r) }
+        }
+    }
+
+    // MapLibre's world is 512 pt wide at zoom 0.
+    private func metersPerPoint(_ latitude: Double, _ zoom: Double) -> Double {
+        40_075_016.686 * cos(latitude * .pi / 180) / (512 * pow(2, zoom))
+    }
+
+    private func region(center c: CLLocationCoordinate2D, zoom: Double) -> MKCoordinateRegion {
+        let mpp = metersPerPoint(c.latitude, zoom)
+        return MKCoordinateRegion(center: c, latitudinalMeters: Double(viewSize.height) * mpp,
+                                  longitudinalMeters: Double(viewSize.width) * mpp)
+    }
 }
 
 /// Our own map: Serbia PMTiles from the server with the Protomaps style, plus stops, the open line and the destination.
@@ -50,13 +103,14 @@ struct CorsaMap: UIViewRepresentable {
     let lineColor: Color
     let destination: Place?
     let dark: Bool
+    let lang: String
 
     func makeCoordinator() -> Coordinator { Coordinator(state: state) }
 
     func makeUIView(context: Context) -> MLNMapView {
-        let map = MLNMapView(frame: .zero, styleURL: Self.styleURL(dark: dark))
+        let map = MLNMapView(frame: .zero, styleURL: Self.styleURL(dark: dark, lang: lang))
         map.delegate = context.coordinator
-        map.setCenter(belgrade, zoomLevel: 14.5, animated: false)
+        map.setCenter(state.map.center, zoomLevel: state.map.lastZoom, animated: false)
         map.showsUserLocation = true
         map.allowsTilting = false
         map.compassView.compassVisibility = .hidden   // our own compass button sits in the right-hand pill
@@ -71,7 +125,7 @@ struct CorsaMap: UIViewRepresentable {
         }
         map.addGestureRecognizer(tap)
 
-        context.coordinator.dark = dark
+        context.coordinator.styleKey = (dark, lang)
         state.map.attach(map)
         return map
     }
@@ -83,18 +137,17 @@ struct CorsaMap: UIViewRepresentable {
         c.line = line
         c.lineColor = UIColor(lineColor)
         c.destination = destination
-        if c.dark != dark {
-            c.dark = dark
-            map.styleURL = Self.styleURL(dark: dark)   // overlays come back in didFinishLoading
+        if c.styleKey.dark != dark || c.styleKey.lang != lang {
+            c.styleKey = (dark, lang)
+            map.styleURL = Self.styleURL(dark: dark, lang: lang)   // overlays come back in didFinishLoading
         } else if let style = map.style {
             c.sync(style)
         }
     }
 
     /// The server builds the style; labels follow the app language (Serbian labels are Cyrillic for now).
-    static func styleURL(dark: Bool) -> URL {
-        let lang = Bundle.main.preferredLocalizations.first.map { $0.hasPrefix("sr") ? "sr" : $0 } ?? "en"
-        return API.base.appending(path: "api/style.json").appending(queryItems: [
+    static func styleURL(dark: Bool, lang: String) -> URL {
+        API.base.appending(path: "api/style.json").appending(queryItems: [
             .init(name: "theme", value: dark ? "dark" : "light"),
             .init(name: "lang", value: lang),
         ])
@@ -103,7 +156,7 @@ struct CorsaMap: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, MLNMapViewDelegate {
         let state: AppState
-        var dark = true
+        var styleKey = (dark: true, lang: "")
         var stations: [Station] = []
         var selected: String?
         var line: [[CLLocationCoordinate2D]] = []
@@ -135,6 +188,8 @@ struct CorsaMap: UIViewRepresentable {
         nonisolated func mapView(_ mapView: MLNMapView, regionDidChangeWith reason: MLNCameraChangeReason, animated: Bool) {
             MainActor.assumeIsolated {
                 state.map.direction = mapView.direction
+                state.map.center = mapView.centerCoordinate
+                state.map.lastZoom = mapView.zoomLevel
                 state.cameraSettled(mapView.centerCoordinate)
             }
         }
@@ -230,6 +285,78 @@ struct CorsaMap: UIViewRepresentable {
             drawnLine = ""
             drawnDestination = .none
         }
+    }
+}
+
+/// Apple Maps, the alternative picked in Navigation. Same stops, line and pin; SwiftUI's Map slows
+/// down with thousands of annotations, so only stops on screen (and only when zoomed in) are drawn.
+struct AppleMap: View {
+    @Environment(AppState.self) private var state
+    @State private var visible: [Station] = []
+    @State private var region: MKCoordinateRegion?
+
+    var body: some View {
+        @Bindable var map = state.map
+        Map(position: $map.appleCamera) {
+            ForEach(state.lineShape.indices, id: \.self) { i in
+                MapPolyline(coordinates: state.lineShape[i])
+                    .stroke(state.lineColor, style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
+            }
+            ForEach(visible) { stop in
+                Annotation(stop.name, coordinate: stop.coordinate, anchor: .center) {
+                    StopMarker(selected: stop.id == state.selectedStop) {
+                        state.open(StopRef(id: stop.id, name: stop.name, toward: stop.toward))
+                    }
+                    .accessibilityLabel(Text(verbatim: stop.name))
+                }
+                .annotationTitles(.hidden)
+            }
+            if let place = state.destination {
+                Marker(place.name, systemImage: "mappin", coordinate: place.coordinate).tint(.red)
+            }
+            UserAnnotation()
+        }
+        .mapStyle(.standard(pointsOfInterest: .excludingAll))
+        .safeAreaPadding(.bottom, 90)   // keeps the Apple Maps logo and legal link above the dock
+        .onMapCameraChange(frequency: .continuous) { ctx in
+            if !state.map.appleProgrammatic { state.cameraMoving() }
+            state.map.appleCameraChanged(ctx.region, heading: ctx.camera.heading)
+        }
+        .onMapCameraChange(frequency: .onEnd) { ctx in
+            state.map.appleProgrammatic = false
+            state.map.appleCameraChanged(ctx.region, heading: ctx.camera.heading)
+            region = ctx.region
+            updateVisible()
+            state.cameraSettled(ctx.region.center)
+        }
+        .onChange(of: state.stations.count) { updateVisible() }
+    }
+
+    private func updateVisible() {
+        guard let r = region, r.span.latitudeDelta < 0.03 else { visible = []; return }
+        let latR = r.span.latitudeDelta / 2, lonR = r.span.longitudeDelta / 2
+        visible = state.stations
+            .filter { abs($0.lat - r.center.latitude) < latR && abs($0.lon - r.center.longitude) < lonR }
+            .prefix(400)
+            .map { $0 }
+    }
+}
+
+struct StopMarker: View {
+    let selected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Circle()
+                .fill(.white)
+                .stroke(selected ? Color.accentColor : Color.gray, lineWidth: selected ? 3.5 : 1.5)
+                .frame(width: selected ? 18 : 11, height: selected ? 18 : 11)
+                .frame(width: 30, height: 30)       // bigger tap target than the dot
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .animation(.smooth, value: selected)
     }
 }
 

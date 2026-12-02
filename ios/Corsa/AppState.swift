@@ -2,11 +2,11 @@ import CoreLocation
 import SwiftUI
 
 enum AppTab: CaseIterable {
-    case search, navigation, favorites, profile
+    case search, navigation, favorites, settings
 
     var title: LocalizedStringKey {
         switch self {
-        case .search: "Search"; case .navigation: "Navigation"; case .favorites: "Favorites"; case .profile: "Profile"
+        case .search: "Search"; case .navigation: "Navigation"; case .favorites: "Favorites"; case .settings: "Settings"
         }
     }
     var icon: String {
@@ -14,10 +14,13 @@ enum AppTab: CaseIterable {
         case .search: "magnifyingglass"
         case .navigation: "arrow.triangle.turn.up.right.diamond.fill"
         case .favorites: "star.fill"
-        case .profile: "person.crop.circle.fill"
+        case .settings: "gearshape.fill"
         }
     }
 }
+
+/// In-app overrides of the system language and appearance (Settings tab).
+enum AppTheme: String, CaseIterable { case system, light, dark }
 
 /// A place to get to: a street from search or a stop.
 struct Place: Hashable {
@@ -81,6 +84,26 @@ final class AppState {
     }
 
     let location = Location()
+
+    /// "" follows the system; otherwise en, ru, sr (Cyrillic) or sr-Latn.
+    var language: String = UserDefaults.standard.string(forKey: "language") ?? "" {
+        didSet { UserDefaults.standard.set(language, forKey: "language") }
+    }
+    var theme: AppTheme = AppTheme(rawValue: UserDefaults.standard.string(forKey: "theme") ?? "") ?? .system {
+        didSet { UserDefaults.standard.set(theme.rawValue, forKey: "theme") }
+    }
+    /// The search field is open: the keyboard is up, so the tab bar steps aside.
+    var searching = false
+
+    var locale: Locale { language.isEmpty ? .current : Locale(identifier: language) }
+    var colorScheme: ColorScheme? {
+        switch theme { case .system: nil; case .light: .light; case .dark: .dark }
+    }
+    /// Language for map labels. The tiles carry Serbian only in Cyrillic, so both Serbian variants map to "sr".
+    var mapLanguage: String {
+        let code = language.isEmpty ? (Bundle.main.preferredLocalizations.first ?? "en") : language
+        return code.hasPrefix("sr") ? "sr" : code
+    }
 
     // MARK: data
 

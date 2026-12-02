@@ -11,7 +11,9 @@ struct SearchRoot: View {
     @State private var nearby: [NearbyStop]?
     @State private var failed = false
     @State private var streets = StreetSearch()
+    @State private var open = false
     @FocusState private var searching: Bool
+    @Namespace private var glass
 
     private var origin: CLLocationCoordinate2D { state.location.coordinate ?? state.center }
     private var originKey: String { String(format: "%.3f,%.3f", origin.latitude, origin.longitude) } // ~100 m steps
@@ -99,30 +101,75 @@ struct SearchRoot: View {
         .scrollDismissesKeyboard(.immediately)
         .overlay { if !query.isEmpty && nothingFound { ContentUnavailableView.search(text: query) } }
         .onChange(of: query) { _, q in streets.update(q) }
-        .sheetRoot {
-            SheetHeader("Search") {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("Street, stop or line", text: $query)
-                        .focused($searching)
-                        .submitLabel(.search)
-                        .autocorrectionDisabled()
-                    if !query.isEmpty {
-                        Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.secondary)
-                            .accessibilityLabel(Text("Clear"))
-                    }
-                }
-                .padding(.horizontal, 14)
-                .frame(height: 44)
-                .background(.fill.tertiary, in: .capsule)
-            }
+        .sheetRoot { header }
+        .onChange(of: searching) { _, now in
+            state.searching = now
+            if now { withAnimation(.smooth) { state.detent = .large } }
         }
-        .onChange(of: searching) { _, now in if now { withAnimation(.smooth) { state.detent = .large } } }
+        .onDisappear { state.searching = false }
         .task { state.location.request() }
         .task(id: originKey) { await refreshEvery30s(load) }   // restarts when the user or the map moves ~100 m
         .refreshable { await load() }
+    }
+
+    /// The round search button stretches into a full search bar in place of the title (glass morph).
+    private var header: some View {
+        GlassEffectContainer(spacing: 10) {
+            HStack(spacing: 10) {
+                if open {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                        TextField("Street, stop or line", text: $query)
+                            .focused($searching)
+                            .submitLabel(.search)
+                            .autocorrectionDisabled()
+                        if !query.isEmpty {
+                            Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(.secondary)
+                                .accessibilityLabel(Text("Clear"))
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .frame(height: 44)
+                    .glassEffect(.regular.interactive(), in: .capsule)
+                    .glassEffectID("search", in: glass)
+
+                    Button { closeSearch() } label: {
+                        Image(systemName: "xmark").font(.system(size: 17, weight: .semibold)).frame(width: 44, height: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: .circle)
+                    .glassEffectID("close", in: glass)
+                    .accessibilityLabel(Text("Close"))
+                } else {
+                    Text("Search").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 0)
+                    Button { openSearch() } label: {
+                        Image(systemName: "magnifyingglass").font(.system(size: 17, weight: .semibold)).frame(width: 44, height: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: .circle)
+                    .glassEffectID("search", in: glass)
+                    .accessibilityLabel(Text("Search"))
+                }
+            }
+        }
+        .sheetHeaderPadding()
+    }
+
+    private func openSearch() {
+        withAnimation(.smooth) { open = true }
+        Task {
+            try? await Task.sleep(for: .milliseconds(80))   // focus once the field exists
+            searching = true
+        }
+    }
+
+    private func closeSearch() {
+        searching = false
+        query = ""
+        withAnimation(.smooth) { open = false }
     }
 
     private func load() async {
@@ -174,6 +221,7 @@ struct NavigationRoot: View {
     @Environment(AppState.self) private var state
 
     var body: some View {
+        @Bindable var map = state.map
         List {
             Section {
                 LabeledContent {
@@ -204,7 +252,25 @@ struct NavigationRoot: View {
             }
             .listRowBackground(Color.clear)
         }
-        .sheetRoot { SheetHeader("Navigation") }
+        .sheetRoot {
+            SheetHeader("Navigation") {
+                // Which map draws the city: ours or Apple's.
+                Menu {
+                    Picker(selection: $map.engine) {
+                        Text(verbatim: "EGO TEAM studio").tag(MapEngine.corsa)
+                        Text(verbatim: "Apple Maps").tag(MapEngine.apple)
+                    } label: {
+                        Text("Map")
+                    }
+                    .pickerStyle(.inline)
+                } label: {
+                    HeaderButtonLabel(systemImage: "map")
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: .circle)
+                .accessibilityLabel(Text("Map"))
+            }
+        }
     }
 }
 
@@ -212,35 +278,64 @@ struct NavigationRoot: View {
 
 struct FavoritesRoot: View {
     @Environment(AppState.self) private var state
+    @State private var editMode = EditMode.inactive
 
     var body: some View {
         List {
             ForEach(state.favorites, id: \.id) { f in
                 NavigationLink(value: Route.stop(f)) { StopRow(name: f.name, toward: f.toward) }
             }
+            .onMove { state.favorites.move(fromOffsets: $0, toOffset: $1) }
             .onDelete { state.favorites.remove(atOffsets: $0) }
             .listRowBackground(Color.clear)
         }
         .listStyle(.plain)
+        .environment(\.editMode, $editMode)
         .overlay {
             if state.favorites.isEmpty {
                 ContentUnavailableView("No favorites yet", systemImage: "star",
                                        description: Text("Add a stop from its … menu."))
             }
         }
-        .sheetRoot { SheetHeader("Favorites") }
+        .sheetRoot {
+            SheetHeader("Favorites") {
+                // Sort: the list grows drag handles (≡) to reorder by hand; tap again to finish.
+                HeaderButton(systemImage: editMode.isEditing ? "checkmark" : "arrow.up.arrow.down",
+                             label: editMode.isEditing ? "Done" : "Reorder") {
+                    withAnimation(.smooth) { editMode = editMode.isEditing ? .inactive : .active }
+                }
+                .disabled(state.favorites.isEmpty)
+            }
+        }
     }
 }
 
-// MARK: - Profile tab
+// MARK: - Settings tab
 
-struct ProfileRoot: View {
+struct SettingsRoot: View {
+    @Environment(AppState.self) private var state
+    @State private var showProfile = false
+
     var body: some View {
+        @Bindable var state = state
         Form {
-            Section("Language") {
-                // iOS has a per-app language setting; the app lists en, ru, sr, sr-Latn.
-                Link(destination: URL(string: UIApplication.openSettingsURLString)!) {
-                    Label("Change in Settings", systemImage: "globe")
+            Section {
+                // In-app language, independent of the phone's.
+                Picker(selection: $state.language) {
+                    Text("System").tag("")
+                    Text(verbatim: "English").tag("en")
+                    Text(verbatim: "Русский").tag("ru")
+                    Text(verbatim: "Srpski (latinica)").tag("sr-Latn")
+                    Text(verbatim: "Српски (ћирилица)").tag("sr")
+                } label: {
+                    Label("Language", systemImage: "globe")
+                }
+                Picker(selection: $state.theme) {
+                    Text("System").tag(AppTheme.system)
+                    Text("Light").tag(AppTheme.light)
+                    Text("Dark").tag(AppTheme.dark)
+                } label: {
+                    Label("Theme", systemImage: "circle.lefthalf.filled")
                 }
             }
             Section("Data") {
@@ -251,7 +346,37 @@ struct ProfileRoot: View {
                 LabeledContent("Version", value: "\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—") (\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"))")
             }
         }
-        .sheetRoot { SheetHeader("Profile") }
+        .sheetRoot {
+            SheetHeader("Settings") {
+                HeaderButton(systemImage: "person.crop.circle.fill", label: "Profile") { showProfile = true }
+            }
+        }
+        .sheet(isPresented: $showProfile) {
+            ProfileSheet()
+                .environment(\.locale, state.locale)
+                .preferredColorScheme(state.colorScheme)
+        }
+    }
+}
+
+/// Sign-in / registration. No accounts yet, so it says so instead of pretending.
+struct ProfileSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ContentUnavailableView {
+                Label("Profile", systemImage: "person.crop.circle")
+            } description: {
+                Text("Sign in and registration are coming soon. Your favorites will sync across devices.")
+            }
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium])
     }
 }
 
@@ -479,29 +604,64 @@ struct LineView: View {
 
 /// Find My-style header: a large title right under the grabber, optional control below it.
 /// The navigation bar's large title leaves too much space above itself inside a sheet.
-struct SheetHeader<Accessory: View>: View {
+/// Tab header: large title on the left, one round glass button on the right.
+struct SheetHeader<Trailing: View>: View {
     let title: LocalizedStringKey
-    let accessory: Accessory
+    let trailing: Trailing
 
-    init(_ title: LocalizedStringKey, @ViewBuilder accessory: () -> Accessory) {
+    init(_ title: LocalizedStringKey, @ViewBuilder trailing: () -> Trailing) {
         self.title = title
-        self.accessory = accessory()
+        self.trailing = trailing()
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(title).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-            accessory
+        HStack(spacing: 12) {
+            Text(title).font(.largeTitle.bold()).lineLimit(1).minimumScaleFactor(0.7)
+                .accessibilityAddTraits(.isHeader)
+                .contentTransition(.opacity)
+            Spacer(minLength: 0)
+            trailing
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 20)
-        .padding(.top, 18)
-        .padding(.bottom, 8)
+        .sheetHeaderPadding()
     }
 }
 
-extension SheetHeader where Accessory == EmptyView {
+extension SheetHeader where Trailing == EmptyView {
     init(_ title: LocalizedStringKey) { self.init(title) { EmptyView() } }
+}
+
+/// The 44 pt round icon inside a header button.
+struct HeaderButtonLabel: View {
+    let systemImage: String
+    var body: some View {
+        Image(systemName: systemImage)
+            .font(.system(size: 17, weight: .semibold))
+            .contentTransition(.symbolEffect(.replace))
+            .frame(width: 44, height: 44)
+            .contentShape(.circle)
+    }
+}
+
+struct HeaderButton: View {
+    let systemImage: String
+    let label: LocalizedStringKey
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) { HeaderButtonLabel(systemImage: systemImage) }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: .circle)
+            .accessibilityLabel(Text(label))
+    }
+}
+
+extension View {
+    func sheetHeaderPadding() -> some View {
+        frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .padding(.horizontal, 20)
+            .padding(.top, 18)
+            .padding(.bottom, 8)
+    }
 }
 
 extension View {

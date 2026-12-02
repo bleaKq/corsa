@@ -6,7 +6,10 @@ struct CorsaApp: App {
 
     var body: some Scene {
         WindowGroup {
-            MapScreen().environment(state)
+            MapScreen()
+                .environment(state)
+                .environment(\.locale, state.locale)
+                .preferredColorScheme(state.colorScheme)
         }
     }
 }
@@ -20,8 +23,15 @@ struct MapScreen: View {
     var body: some View {
         @Bindable var state = state
         GeometryReader { geo in
-            CorsaMap(state: state, stations: state.stations, selected: state.selectedStop, line: state.lineShape,
-                     lineColor: state.lineColor, destination: state.destination, dark: scheme == .dark)
+            Group {
+                if state.map.engine == .apple {
+                    AppleMap()
+                } else {
+                    CorsaMap(state: state, stations: state.stations, selected: state.selectedStop, line: state.lineShape,
+                             lineColor: state.lineColor, destination: state.destination, dark: scheme == .dark,
+                             lang: state.mapLanguage)
+                }
+            }
                 .ignoresSafeArea()
                 .overlay { TopBlur(height: geo.safeAreaInsets.top + 16) }
                 .overlay(alignment: .topTrailing) {
@@ -33,13 +43,15 @@ struct MapScreen: View {
                         .padding(.top, 120)
                         .padding(.bottom, state.detent == .dock ? 110 : geo.size.height / 2 + 16)
                 }
-                .onAppear { state.map.mediumInset = geo.size.height / 2 }
-                .onChange(of: geo.size.height) { _, h in state.map.mediumInset = h / 2 }
+                .onAppear { state.map.mediumInset = geo.size.height / 2; state.map.viewSize = geo.size }
+                .onChange(of: geo.size) { _, size in state.map.mediumInset = size.height / 2; state.map.viewSize = size }
         }
         .task { await state.loadStations() }
         .sheet(isPresented: .constant(true)) {
             SheetTabs()
                 .environment(state)
+                .environment(\.locale, state.locale)
+                .preferredColorScheme(state.colorScheme)
                 .presentationDetents([.dock, .medium, .large], selection: $state.detent)
                 .presentationBackgroundInteraction(.enabled)
                 .presentationDragIndicator(.visible)
@@ -63,18 +75,24 @@ struct SheetTabs: View {
                 case .search: NavigationStack(path: $state.searchPath) { SearchRoot().routes() }
                 case .navigation: NavigationStack { NavigationRoot().sheetGlass() }
                 case .favorites: NavigationStack(path: $state.favoritesPath) { FavoritesRoot().routes() }
-                case .profile: NavigationStack { ProfileRoot().sheetGlass() }
+                case .settings: NavigationStack { SettingsRoot().sheetGlass() }
                 }
             }
-            .safeAreaPadding(.bottom, DockBar.height + DockBar.margin)
+            .id(state.tab)
+            .transition(.blurReplace)   // tabs swap through a blur, header and button included
             .opacity(docked ? 0 : 1)
             .allowsHitTesting(!docked)
 
+            // The keyboard owns the bottom while searching.
             DockBar(docked: docked)
+                .opacity(state.searching ? 0 : 1)
+                .allowsHitTesting(!state.searching)
         }
         // The bar keeps the same gap to the sheet's edge on every side (concentric corners), home indicator or not.
         .ignoresSafeArea(.container, edges: .bottom)
         .animation(.smooth(duration: 0.25), value: docked)
+        .animation(.smooth(duration: 0.3), value: state.tab)
+        .animation(.smooth(duration: 0.2), value: state.searching)
     }
 }
 
@@ -83,6 +101,7 @@ struct DockBar: View {
     static let margin: CGFloat = 12
 
     @Environment(AppState.self) private var state
+    @Environment(\.colorScheme) private var scheme
     let docked: Bool
     @Namespace private var selection
 
@@ -98,7 +117,7 @@ struct DockBar: View {
                     .foregroundStyle(on ? Color.accentColor : .primary)
                     .frame(maxWidth: .infinity, minHeight: Self.height - 8)
                     .background {
-                        if on { Capsule().fill(.primary.opacity(0.1)).matchedGeometryEffect(id: "tab", in: selection) }
+                        if on { Capsule().fill(Color.black.opacity(scheme == .dark ? 0.3 : 0.08)).matchedGeometryEffect(id: "tab", in: selection) }
                     }
                     .contentShape(.capsule)
                 }
@@ -115,6 +134,8 @@ struct DockBar: View {
             }
         }
         .padding(Self.margin)
+        // Docked, the sheet is exactly the bar's plate: center it so the gaps above and below match.
+        .frame(maxHeight: docked ? .infinity : nil)
         .animation(.smooth, value: state.tab)
     }
 }
@@ -133,6 +154,9 @@ extension View {
 
     /// Lists draw an opaque background by default; inside the sheet we want its Liquid Glass.
     func sheetGlass() -> some View {
-        scrollContentBackground(.hidden).containerBackground(.clear, for: .navigation)
+        scrollContentBackground(.hidden)
+            .containerBackground(.clear, for: .navigation)
+            // Scroll the last row clear of the floating tab bar.
+            .contentMargins(.bottom, DockBar.height + DockBar.margin + 8, for: .scrollContent)
     }
 }
