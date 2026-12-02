@@ -123,6 +123,34 @@ app.get("/api/trips/:id", (req, res) => {
   });
 });
 
+// All lines, for search by number ("26", "EKO1"). Sorted naturally: 2, 2L, 3, …, 26, 26A.
+const routeList = [...routesById.values()]
+  .map((r) => ({ ...routeInfo(r.route_id), long_name: r.route_long_name?.trim() || null, type: r.route_type }))
+  .sort((a, b) => String(a.name).localeCompare(String(b.name), "sr", { numeric: true }));
+app.get("/api/routes", (_req, res) => res.json(routeList));
+
+// A line's stops per direction, taken from its longest trip in that direction (short-turn trips skip stops).
+const routeTrips = db.prepare(`
+  SELECT t.trip_id, t.trip_headsign AS headsign, COALESCE(t.direction_id, t.trip_headsign) AS dir, COUNT(*) AS n
+  FROM trips t JOIN stop_times st ON st.trip_id = t.trip_id WHERE t.route_id = ? GROUP BY t.trip_id`);
+const routeCache = new Map();
+app.get("/api/routes/:id", (req, res) => {
+  const id = req.params.id;
+  if (!routesById.has(id)) return res.status(404).json({ error: "unknown route" });
+  if (!routeCache.has(id)) {
+    const longest = new Map();
+    for (const t of routeTrips.iterate(id)) if (!longest.has(t.dir) || t.n > longest.get(t.dir).n) longest.set(t.dir, t);
+    const directions = [...longest.entries()].sort(([a], [b]) => String(a).localeCompare(String(b))).map(([, t]) => ({
+      headsign: t.headsign,
+      trip_id: t.trip_id,
+      stops: getStoptimes({ trip_id: t.trip_id }, ["stop_id"], [["stop_sequence", "ASC"]])
+        .map((s) => ({ stop_id: s.stop_id, name: stopById.get(s.stop_id)?.stop_name?.trim() ?? "", toward: stationById.get(s.stop_id)?.toward ?? null })),
+    }));
+    routeCache.set(id, { ...routeInfo(id), long_name: routesById.get(id).route_long_name?.trim() || null, directions });
+  }
+  res.json(routeCache.get(id));
+});
+
 // Line geometry for drawing on the map.
 const shapeCache = new Map();
 app.get("/api/routes/:id/shape", (req, res) => {

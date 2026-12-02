@@ -3,14 +3,30 @@ import MapKit
 import SwiftUI
 
 enum AppTab: CaseIterable {
-    case search, favorites, profile
+    case search, navigation, favorites, profile
 
     var title: LocalizedStringKey {
-        switch self { case .search: "Search"; case .favorites: "Favorites"; case .profile: "Profile" }
+        switch self {
+        case .search: "Search"; case .navigation: "Navigation"; case .favorites: "Favorites"; case .profile: "Profile"
+        }
     }
     var icon: String {
-        switch self { case .search: "magnifyingglass"; case .favorites: "star.fill"; case .profile: "person.crop.circle.fill" }
+        switch self {
+        case .search: "magnifyingglass"
+        case .navigation: "arrow.triangle.turn.up.right.diamond.fill"
+        case .favorites: "star.fill"
+        case .profile: "person.crop.circle.fill"
+        }
     }
+}
+
+/// A place to get to: a street from search or a stop.
+struct Place: Hashable {
+    let name: String
+    let subtitle: String?
+    let lat: Double
+    let lon: Double
+    var coordinate: CLLocationCoordinate2D { .init(latitude: lat, longitude: lon) }
 }
 
 struct StopRef: Hashable, Codable {
@@ -32,6 +48,7 @@ struct TripRef: Hashable {
 enum Route: Hashable {
     case stop(StopRef)
     case trip(TripRef)
+    case line(LineRef)
 }
 
 extension PresentationDetent {
@@ -53,6 +70,8 @@ final class AppState {
     var camera: MapCameraPosition = .region(MKCoordinateRegion(center: belgrade, latitudinalMeters: 2500, longitudinalMeters: 2500))
     var center = belgrade
     var stations: [Station] = []
+    var lines: [LineRef] = []
+    var destination: Place?
     var visibleStops: [Station] = []
     var selectedStop: String?
     var lineShape: [[CLLocationCoordinate2D]] = []
@@ -68,16 +87,19 @@ final class AppState {
     // MARK: data
 
     func loadStations() async {
-        guard stations.isEmpty, let all = try? await API.stations() else { return }
-        stations = all
-        updateVisible(region: nil)
+        async let lineList = try? API.lines()
+        if stations.isEmpty, let all = try? await API.stations() {
+            stations = all
+            updateVisible(region: nil)
+        }
+        if lines.isEmpty { lines = await lineList ?? [] }
     }
 
     // MARK: navigation
 
-    /// Opens a stop in the current tab's stack (Profile has none, so it switches to Search).
+    /// Opens a stop in the current tab's stack (only Search and Favorites have one).
     func open(_ stop: StopRef) {
-        if tab == .profile { tab = .search }
+        if tab != .favorites { tab = .search }
         if tab == .favorites { favoritesPath.append(.stop(stop)) } else { searchPath.append(.stop(stop)) }
         if detent == .dock { detent = .medium }
     }
@@ -100,6 +122,16 @@ final class AppState {
                 detent = .dock
             }
         }
+    }
+
+    /// Route planning lives in the Navigation tab; this hands it a destination.
+    func directions(to place: Place) {
+        destination = place
+        withAnimation(.smooth) {
+            tab = .navigation
+            if detent == .dock { detent = .medium }
+        }
+        focus(place.coordinate)
     }
 
     func isFavorite(_ id: String) -> Bool { favorites.contains { $0.id == id } }

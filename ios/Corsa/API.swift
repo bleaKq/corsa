@@ -32,9 +32,49 @@ struct Line: Codable, Identifiable, Hashable {
     let stopId: String
     let tripId: String
     let waits: [Int]             // seconds until the next departures
-    let source: String           // "schedule" until a GPS feed exists
+    let source: String           // "live" | "estimate" | "schedule" (only "schedule" until a GPS feed exists)
     var id: String { "\(routeId)|\(headsign ?? "")" }
-    var isLive: Bool { source == "live" }
+    var tracking: Tracking { Tracking(source) }
+}
+
+/// How much an arrival time can be trusted — drives the badge frame.
+enum Tracking {
+    case live       // GPS, on time
+    case estimate   // GPS, but traffic may shift it
+    case schedule   // timetable only
+
+    init(_ source: String) {
+        switch source { case "live": self = .live; case "estimate": self = .estimate; default: self = .schedule }
+    }
+}
+
+/// A line from /api/routes — search by number.
+struct LineRef: Codable, Identifiable, Hashable {
+    let routeId: String
+    let name: String?
+    let color: String?
+    let textColor: String?
+    let longName: String?
+    var id: String { routeId }
+}
+
+struct LineDetail: Codable {
+    let routeId: String
+    let directions: [Direction]
+
+    struct Direction: Codable, Identifiable {
+        let headsign: String?
+        let tripId: String
+        let stops: [Stop]
+        var id: String { tripId }
+    }
+
+    struct Stop: Codable, Identifiable {
+        let stopId: String
+        let name: String
+        let toward: String?
+        var id: String { stopId }
+    }
 }
 
 struct RouteInfo: Codable, Identifiable, Hashable {
@@ -63,6 +103,7 @@ struct Trip: Codable {
     let textColor: String?
     let tripId: String
     let headsign: String?
+    let source: String
     let stops: [TripStop]
 }
 
@@ -116,6 +157,8 @@ enum API {
     static func stop(_ id: String) async throws -> StopDetail { try await get("api/stations/\(id)") }
     static func trip(_ id: String) async throws -> Trip { try await get("api/trips/\(id)") }
     static func shape(route: String) async throws -> Shape { try await get("api/routes/\(route)/shape") }
+    static func lines() async throws -> [LineRef] { try await get("api/routes") }
+    static func line(_ id: String) async throws -> LineDetail { try await get("api/routes/\(id)") }
     static func nearby(_ c: CLLocationCoordinate2D) async throws -> [NearbyStop] {
         try await get("api/nearby", query: [.init(name: "lat", value: "\(c.latitude)"), .init(name: "lon", value: "\(c.longitude)")])
     }

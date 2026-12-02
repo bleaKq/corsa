@@ -1,4 +1,5 @@
 import CoreLocation
+import MapKit
 import SwiftUI
 import UIKit
 
@@ -9,6 +10,7 @@ struct SearchRoot: View {
     @State private var query = ""
     @State private var nearby: [NearbyStop]?
     @State private var failed = false
+    @State private var streets = StreetSearch()
     @FocusState private var searching: Bool
 
     private var origin: CLLocationCoordinate2D { state.location.coordinate ?? state.center }
@@ -18,6 +20,17 @@ struct SearchRoot: View {
         let q = fold(query)
         return state.stations.filter { fold($0.name).contains(q) }.prefix(50).map { $0 }
     }
+
+    /// Lines by number ("26" → 26, 26L, 26N…), or by the places in their name once the query is a word.
+    private var lineResults: [LineRef] {
+        let q = fold(query.trimmingCharacters(in: .whitespaces))
+        return state.lines.filter {
+            fold($0.name ?? "").hasPrefix(q) || (q.count >= 3 && fold($0.longName ?? "").contains(q))
+        }
+        .prefix(12).map { $0 }
+    }
+
+    private var nothingFound: Bool { results.isEmpty && lineResults.isEmpty && streets.results.isEmpty }
 
     var body: some View {
         List {
@@ -38,24 +51,59 @@ struct SearchRoot: View {
                 }
                 .listRowBackground(Color.clear)
             } else {
-                Section("Stops") {
-                    ForEach(results) { s in
-                        NavigationLink(value: Route.stop(StopRef(id: s.id, name: s.name, toward: s.toward))) {
-                            StopRow(name: s.name, toward: s.toward)
+                if !lineResults.isEmpty {
+                    Section("Lines") {
+                        ForEach(lineResults) { l in
+                            NavigationLink(value: Route.line(l)) {
+                                HStack(spacing: 10) {
+                                    LineChip(name: l.name, color: l.color, textColor: l.textColor)
+                                    Text(verbatim: l.longName ?? "").font(.subheadline).lineLimit(2)
+                                }
+                            }
                         }
                     }
+                    .listRowBackground(Color.clear)
                 }
-                .listRowBackground(Color.clear)
+                if !results.isEmpty {
+                    Section("Stops") {
+                        ForEach(results) { s in
+                            NavigationLink(value: Route.stop(StopRef(id: s.id, name: s.name, toward: s.toward))) {
+                                StopRow(name: s.name, toward: s.toward)
+                            }
+                        }
+                    }
+                    .listRowBackground(Color.clear)
+                }
+                if !streets.results.isEmpty {
+                    Section("Streets") {
+                        ForEach(streets.results, id: \.self) { c in
+                            Button {
+                                searching = false
+                                Task { if let place = await streets.place(for: c) { state.directions(to: place) } }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(verbatim: c.title)
+                                    if !c.subtitle.isEmpty {
+                                        Text(verbatim: c.subtitle).font(.subheadline).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                            .foregroundStyle(.primary)
+                        }
+                    }
+                    .listRowBackground(Color.clear)
+                }
             }
         }
         .listStyle(.plain)
         .scrollDismissesKeyboard(.immediately)
-        .overlay { if !query.isEmpty && results.isEmpty { ContentUnavailableView.search(text: query) } }
+        .overlay { if !query.isEmpty && nothingFound { ContentUnavailableView.search(text: query) } }
+        .onChange(of: query) { _, q in streets.update(q) }
         .sheetRoot {
             SheetHeader("Search") {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("Stop", text: $query)
+                    TextField("Street, stop or line", text: $query)
                         .focused($searching)
                         .submitLabel(.search)
                         .autocorrectionDisabled()
@@ -73,7 +121,7 @@ struct SearchRoot: View {
         }
         .onChange(of: searching) { _, now in if now { withAnimation(.smooth) { state.detent = .large } } }
         .task { state.location.request() }
-        .task(id: originKey) { await load() }   // reload when the user or the map moves ~100 m
+        .task(id: originKey) { await refreshEvery30s(load) }   // restarts when the user or the map moves ~100 m
         .refreshable { await load() }
     }
 
@@ -84,6 +132,79 @@ struct SearchRoot: View {
     /// Search ignores case and diacritics; đ is its own letter, so it's mapped to "dj" by hand.
     private func fold(_ s: String) -> String {
         s.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).replacingOccurrences(of: "đ", with: "dj")
+    }
+}
+
+/// Street and address suggestions from Apple Maps, limited to Belgrade.
+@Observable
+final class StreetSearch: NSObject, MKLocalSearchCompleterDelegate {
+    var results: [MKLocalSearchCompletion] = []
+    private let completer = MKLocalSearchCompleter()
+
+    override init() {
+        super.init()
+        completer.delegate = self
+        completer.resultTypes = .address
+        completer.region = MKCoordinateRegion(center: belgrade, latitudinalMeters: 40_000, longitudinalMeters: 40_000)
+    }
+
+    func update(_ query: String) {
+        if query.trimmingCharacters(in: .whitespaces).count < 3 {
+            completer.cancel()
+            results = []
+        } else {
+            completer.queryFragment = query
+        }
+    }
+
+    func place(for completion: MKLocalSearchCompletion) async -> Place? {
+        guard let item = try? await MKLocalSearch(request: .init(completion: completion)).start().mapItems.first else { return nil }
+        let c = item.placemark.coordinate
+        return Place(name: completion.title, subtitle: completion.subtitle, lat: c.latitude, lon: c.longitude)
+    }
+
+    func completerDidUpdateResults(_ completer: MKLocalSearchCompleter) { results = Array(completer.results.prefix(8)) }
+    func completer(_ completer: MKLocalSearchCompleter, didFailWithError error: Error) { results = [] }
+}
+
+// MARK: - Navigation tab
+
+/// Route planning will live here. For now it holds the destination picked in Search or on a stop.
+struct NavigationRoot: View {
+    @Environment(AppState.self) private var state
+
+    var body: some View {
+        List {
+            Section {
+                LabeledContent {
+                    Text("My location")
+                } label: {
+                    Label("From", systemImage: "location.fill")
+                }
+                LabeledContent {
+                    if let place = state.destination {
+                        HStack {
+                            Text(verbatim: place.name).lineLimit(1)
+                            Button { state.destination = nil } label: { Image(systemName: "xmark.circle.fill") }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(.secondary)
+                                .accessibilityLabel(Text("Clear"))
+                        }
+                    } else {
+                        Text("Choose in Search").foregroundStyle(.secondary)
+                    }
+                } label: {
+                    Label("To", systemImage: "mappin")
+                }
+            }
+            Section {
+                ContentUnavailableView("Routes are coming soon",
+                                       systemImage: "point.topleft.down.to.point.bottomright.curvepath",
+                                       description: Text("Corsa will build routes from the timetable and live GPS."))
+            }
+            .listRowBackground(Color.clear)
+        }
+        .sheetRoot { SheetHeader("Navigation") }
     }
 }
 
@@ -144,7 +265,15 @@ struct StopView: View {
 
     var body: some View {
         List {
-            if detail?.live != true { Section { ScheduleNote() } }
+            Section {
+                Button {
+                    if let d = detail { state.directions(to: Place(name: d.name, subtitle: nil, lat: d.lat, lon: d.lon)) }
+                } label: {
+                    Label("Directions here", systemImage: "arrow.triangle.turn.up.right.diamond.fill")
+                }
+                .disabled(detail == nil)
+                if detail?.live != true { ScheduleNote() }
+            }
             Section("Lines") {
                 if let detail {
                     if detail.lines.isEmpty { Text("No departures in the next 90 minutes.").foregroundStyle(.secondary) }
@@ -155,7 +284,7 @@ struct StopView: View {
                                 LineChip(name: l.name, color: l.color, textColor: l.textColor)
                                 Text(verbatim: l.headsign ?? "").lineLimit(1)
                                 Spacer(minLength: 8)
-                                WaitsView(waits: l.waits, live: l.isLive)
+                                WaitsView(waits: l.waits, tracking: l.tracking)
                             }
                         }
                     }
@@ -196,7 +325,7 @@ struct StopView: View {
                 }
             }
         }
-        .task { await load() }
+        .task { await refreshEvery30s(load) }
         .refreshable { await load() }
         .onAppear { state.selectedStop = stop.id; state.clearLine() }
     }
@@ -204,9 +333,9 @@ struct StopView: View {
     private func load() async {
         do {
             let d = try await API.stop(stop.id)
+            if detail == nil { state.focus(CLLocationCoordinate2D(latitude: d.lat, longitude: d.lon)) } // not on every refresh
             detail = d
             failed = false
-            state.focus(CLLocationCoordinate2D(latitude: d.lat, longitude: d.lon))
         } catch { if detail == nil { failed = true } }
     }
 }
@@ -222,31 +351,14 @@ struct TripView: View {
     private var lineColor: Color { Color(hex: ref.color) ?? .accentColor }
 
     var body: some View {
-        let now = belgradeNowSeconds()
         ScrollViewReader { proxy in
             List {
-                Section { ScheduleNote() }
+                if trip?.source != "live" { Section { ScheduleNote() } }
                 Section {
                     if let trip {
-                        ForEach(trip.stops) { s in
-                            let here = s.stopId == ref.fromStop
-                            let past = s.sec < now - 60 && now - s.sec < 12 * 3600
-                            NavigationLink(value: Route.stop(StopRef(id: s.stopId, name: s.name ?? "",
-                                                                     toward: state.stations.first { $0.id == s.stopId }?.toward))) {
-                                HStack(spacing: 12) {
-                                    Text(verbatim: timeOfDay(s.sec)).monospacedDigit().foregroundStyle(.secondary)
-                                        .frame(width: 48, alignment: .trailing)
-                                    Circle()
-                                        .fill(here ? lineColor : Color.clear)
-                                        .stroke(lineColor, lineWidth: 3)
-                                        .frame(width: here ? 16 : 11, height: here ? 16 : 11)
-                                        .frame(width: 18)
-                                    Text(verbatim: s.name ?? "")
-                                        .fontWeight(here ? .bold : .regular)
-                                        .foregroundStyle(past ? .secondary : .primary)
-                                }
-                            }
-                            .id(s.id)
+                        let until = trip.stops.map { secondsUntil($0.sec) }
+                        ForEach(Array(trip.stops.enumerated()), id: \.element.id) { i, s in
+                            stopRow(i, s, trip: trip, until: until)
                         }
                     } else if failed {
                         RetryRow { await load() }
@@ -269,14 +381,97 @@ struct TripView: View {
                 }
             }
         }
-        .task { await load() }
+        .task { await refreshEvery30s(load) }
         // onAppear, not task: coming back from a stop pushed on top must redraw the line that stop cleared.
         .onAppear { Task { await state.showLine(route: ref.routeId, color: Color(hex: ref.color)) } }
         .onDisappear { state.clearLine() }
     }
 
+    private func stopRow(_ i: Int, _ s: TripStop, trip: Trip, until: [Int]) -> some View {
+        let here = s.stopId == ref.fromStop
+        let past = until[i] < -60
+        let nextPast = i + 1 < until.count && until[i + 1] < -60
+        let toward = state.stations.first { $0.id == s.stopId }?.toward
+        let name = Text(verbatim: s.name ?? "")
+            .fontWeight(here ? .bold : .regular)
+            .foregroundStyle(past ? Color.secondary : Color.primary)
+        return NavigationLink(value: Route.stop(StopRef(id: s.stopId, name: s.name ?? "", toward: toward))) {
+            TimelineRow(color: lineColor, first: i == 0, last: i == until.count - 1,
+                        dimAbove: past, dimBelow: nextPast, current: here, leadingWidth: 44,
+                        leading: ArrivalBadge(seconds: until[i], tracking: Tracking(trip.source), small: true).opacity(past ? 0 : 1),
+                        label: name)
+        }
+        .timelineRowInsets()
+        .id(s.id)
+    }
+
     private func load() async {
         do { trip = try await API.trip(ref.tripId); failed = false } catch { if trip == nil { failed = true } }
+    }
+}
+
+/// Seconds from now to a time of day; trips crossing midnight wrap within ±12 h.
+func secondsUntil(_ timeOfDay: Int) -> Int {
+    var d = timeOfDay - belgradeNowSeconds()
+    if d < -12 * 3600 { d += 86400 } else if d > 12 * 3600 { d -= 86400 }
+    return d
+}
+
+// MARK: - Line
+
+/// A line from search: its stops per direction on the timeline stripe, and its shape on the map.
+struct LineView: View {
+    @Environment(AppState.self) private var state
+    let ref: LineRef
+    @State private var detail: LineDetail?
+    @State private var direction = 0
+    @State private var failed = false
+
+    private var lineColor: Color { Color(hex: ref.color) ?? .accentColor }
+
+    var body: some View {
+        List {
+            if let detail, detail.directions.indices.contains(direction) {
+                if detail.directions.count > 1 {
+                    Picker("Direction", selection: $direction) {
+                        ForEach(detail.directions.indices, id: \.self) { i in
+                            Text(verbatim: "→ \(detail.directions[i].headsign ?? "")").tag(i)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .listRowBackground(Color.clear)
+                }
+                let stops = detail.directions[direction].stops
+                ForEach(Array(stops.enumerated()), id: \.element.id) { i, s in
+                    NavigationLink(value: Route.stop(StopRef(id: s.stopId, name: s.name, toward: s.toward))) {
+                        TimelineRow(color: lineColor, first: i == 0, last: i == stops.count - 1,
+                                    leading: EmptyView(), label: Text(verbatim: s.name))
+                    }
+                    .timelineRowInsets()
+                }
+            } else if failed {
+                RetryRow { await load() }
+            } else {
+                ForEach(0..<10, id: \.self) { _ in Text(verbatim: "Placeholder stop name") }
+                    .redacted(reason: .placeholder)
+            }
+        }
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                HStack(spacing: 8) {
+                    LineChip(name: ref.name, color: ref.color, textColor: ref.textColor)
+                    Text(verbatim: ref.longName ?? "").font(.headline).lineLimit(1)
+                }
+            }
+        }
+        .task { await load() }
+        .onAppear { Task { await state.showLine(route: ref.routeId, color: Color(hex: ref.color)) } }
+        .onDisappear { state.clearLine() }
+    }
+
+    private func load() async {
+        do { detail = try await API.line(ref.routeId); failed = false } catch { if detail == nil { failed = true } }
     }
 }
 
@@ -342,7 +537,7 @@ struct StopRow: View {
                     ForEach(lines.prefix(4)) { l in
                         HStack(spacing: 4) {
                             LineChip(name: l.name, color: l.color, textColor: l.textColor, small: true)
-                            MinutesText(seconds: l.waits.first ?? 0, live: l.isLive).font(.footnote).foregroundStyle(.secondary)
+                            ArrivalBadge(seconds: l.waits.first ?? 0, tracking: l.tracking, small: true)
                         }
                     }
                 }
@@ -370,36 +565,119 @@ struct LineChip: View {
     }
 }
 
-/// "~5 min" for timetable times, green "5 min" for live ones — never a schedule time shown as live.
-struct MinutesText: View {
+/// Reloads while the screen is shown, so minutes tick down (and roll) without a pull to refresh.
+func refreshEvery30s(_ load: () async -> Void) async {
+    while !Task.isCancelled {
+        await load()
+        try? await Task.sleep(for: .seconds(30))
+    }
+}
+
+/// Whole minutes, never hours: 75, not 1:15.
+func minutes(_ seconds: Int) -> Int { max(0, Int((Double(seconds) / 60).rounded())) }
+
+extension Tracking {
+    var color: Color? {
+        switch self { case .live: .green; case .estimate: .yellow; case .schedule: nil }
+    }
+    var label: Text {
+        switch self { case .live: Text("Live GPS"); case .estimate: Text("GPS, traffic may delay"); case .schedule: Text("Timetable") }
+    }
+}
+
+/// The nearest arrival in minutes, no units. One digit sits in a circle, more stretch it into a capsule.
+/// Green frame + GPS mark = tracked; yellow = tracked but traffic may shift it; no frame = timetable only.
+struct ArrivalBadge: View {
     let seconds: Int
-    let live: Bool
+    let tracking: Tracking
+    var small = false
 
     var body: some View {
-        let m = Int((Double(seconds) / 60).rounded())
-        if m < 1 {
-            Text("now")
-        } else if live {
-            Text("\(m) min").foregroundStyle(.green)
-        } else {
-            Text("~\(m) min")
+        let m = minutes(seconds)
+        let side: CGFloat = small ? 26 : 34
+        Text(verbatim: String(m))
+            .font(small ? .subheadline.weight(.semibold) : .title3.weight(.semibold))
+            .monospacedDigit()                                   // equal-width digits: no jitter while the drum rolls
+            .contentTransition(.numericText(value: Double(m)))   // the drum roll
+            .padding(.horizontal, small ? 6 : 8)
+            .frame(minWidth: side, minHeight: side)
+            .overlay {
+                if let c = tracking.color { Capsule().strokeBorder(c, lineWidth: 2) }
+            }
+            .overlay(alignment: .topTrailing) {
+                if let c = tracking.color {
+                    Image(systemName: "location.fill")
+                        .font(.system(size: small ? 6 : 8, weight: .bold))
+                        .foregroundStyle(.black)
+                        .padding(small ? 2.5 : 3)
+                        .background(c, in: .circle)
+                        .offset(x: 3, y: -3)
+                }
+            }
+            .animation(.snappy, value: m)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text("\(m) min") + Text(verbatim: ", ") + tracking.label)
+    }
+}
+
+/// The nearest arrival as a badge, then the next two as plain numbers.
+struct WaitsView: View {
+    let waits: [Int]
+    let tracking: Tracking
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ArrivalBadge(seconds: waits.first ?? 0, tracking: tracking)
+            ForEach(Array(waits.dropFirst().prefix(2).enumerated()), id: \.offset) { _, w in
+                Text(verbatim: String(minutes(w)))
+                    .monospacedDigit()
+                    .contentTransition(.numericText(value: Double(minutes(w))))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .animation(.snappy, value: waits)
+    }
+}
+
+/// A stop on a line: dot on a continuous coloured stripe that runs through all rows (first and last stop cap it).
+/// Rows need zero vertical insets for the stripe to join — use `.timelineRowInsets()`.
+struct TimelineRow<Leading: View, Title: View>: View {
+    let color: Color
+    let first: Bool
+    let last: Bool
+    var dimAbove = false
+    var dimBelow = false
+    var current = false
+    var leadingWidth: CGFloat = 0
+    let leading: Leading
+    let label: Title
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if leadingWidth > 0 { leading.frame(width: leadingWidth, alignment: .trailing) }
+            Circle()
+                .fill(current ? color : Color(.systemBackground))
+                .stroke(color, lineWidth: 3)
+                .frame(width: current ? 16 : 11, height: current ? 16 : 11)
+                .frame(width: 18)
+            label
+        }
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .background(alignment: .leading) {
+            VStack(spacing: 0) {
+                Rectangle().fill(first ? Color.clear : color.opacity(dimAbove ? 0.35 : 1))
+                Rectangle().fill(last ? Color.clear : color.opacity(dimBelow ? 0.35 : 1))
+            }
+            .frame(width: 4)
+            .padding(.leading, (leadingWidth > 0 ? leadingWidth + 12 : 0) + 7)
         }
     }
 }
 
-struct WaitsView: View {
-    let waits: [Int]
-    let live: Bool
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            MinutesText(seconds: waits.first ?? 0, live: live).font(.title3.weight(.semibold))
-            if waits.count > 1 {
-                Text(verbatim: waits.dropFirst().map { String(Int((Double($0) / 60).rounded())) }.joined(separator: ", "))
-                    .font(.subheadline).foregroundStyle(.secondary)
-            }
-        }
-        .monospacedDigit()
+extension View {
+    func timelineRowInsets() -> some View {
+        listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16)).listRowSeparator(.hidden)
     }
 }
 
@@ -425,4 +703,3 @@ struct RetryRow: View {
     }
 }
 
-func timeOfDay(_ sec: Int) -> String { String(format: "%02d:%02d", (sec / 3600) % 24, (sec / 60) % 60) }

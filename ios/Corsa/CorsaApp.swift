@@ -33,6 +33,9 @@ struct MapScreen: View {
                 }
                 .annotationTitles(.hidden)
             }
+            if let place = state.destination {
+                Marker(place.name, systemImage: "mappin", coordinate: place.coordinate).tint(.red)
+            }
             UserAnnotation()
         }
         .mapStyle(.standard(pointsOfInterest: .excludingAll))
@@ -85,6 +88,7 @@ struct SheetTabs: View {
         Group {
             switch state.tab {
             case .search: NavigationStack(path: $state.searchPath) { SearchRoot().routes() }
+            case .navigation: NavigationStack { NavigationRoot().sheetGlass() }
             case .favorites: NavigationStack(path: $state.favoritesPath) { FavoritesRoot().routes() }
             case .profile: NavigationStack { ProfileRoot().sheetGlass() }
             }
@@ -108,7 +112,7 @@ struct DockBar: View {
                 Button { state.select(t) } label: {
                     VStack(spacing: 3) {
                         Image(systemName: t.icon).font(.system(size: 22, weight: .medium)).frame(height: 26)
-                        Text(t.title).font(.caption.weight(.semibold))
+                        Text(t.title).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.75)
                     }
                     .foregroundStyle(on ? Color.accentColor : .primary)
                     .frame(maxWidth: .infinity, minHeight: 56)
@@ -138,6 +142,7 @@ extension View {
             switch route {
             case .stop(let stop): StopView(stop: stop).sheetGlass()
             case .trip(let trip): TripView(ref: trip).sheetGlass()
+            case .line(let line): LineView(ref: line).sheetGlass()
             }
         }
     }
