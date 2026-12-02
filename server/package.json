@@ -1,0 +1,14 @@
+{
+  "name": "corsa-server",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "import": "node import-gtfs.mjs",
+    "start": "node index.mjs"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "gtfs": "^4.17.4"
+  }
+}

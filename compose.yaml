@@ -1,0 +1,10 @@
+services:
+  corsa:
+    build: .
+    restart: unless-stopped
+    ports: ["127.0.0.1:4000:4000"]
+    volumes:
+      - ./data/db:/app/server/db
+      - ./data/tiles:/app/server/tiles:ro
+    mem_limit: 1g
+    cpus: 1

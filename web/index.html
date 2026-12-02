@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="sr" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f2f2f7" />
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#000000" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Corsa" />
+  <title>Corsa</title>
+  <!-- GlassKit's theme follows the system before first paint -->
+  <script>
+    const mq = matchMedia("(prefers-color-scheme: dark)");
+    const sync = () => document.documentElement.setAttribute("data-theme", mq.matches ? "dark" : "light");
+    sync(); mq.addEventListener("change", sync);
+  </script>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" />
+  <link rel="stylesheet" href="https://unpkg.com/@jungherz-de/glasskit@1.41.0/glasskit.min.css" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="map"></div>
+
+  <div class="fab-stack">
+    <button id="locate" class="glass-pill" type="button" data-i18n-label="locate">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 3 3 10.5l7.5 3L13.5 21z" /></svg>
+    </button>
+  </div>
+
+  <section id="sheet" class="glass" data-detent="medium" aria-label="Corsa">
+    <div class="sheet-head">
+      <button id="grabber" class="grabber" type="button" data-i18n-label="resize"><span></span></button>
+      <div class="head-row">
+        <button id="back" class="glass-pill" type="button" hidden data-i18n-label="back">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="15 18 9 12 15 6" /></svg>
+        </button>
+        <div class="head-title">
+          <h1 id="title"></h1>
+          <p id="subtitle"></p>
+        </div>
+        <button id="more" class="glass-pill" type="button" hidden data-i18n-label="more"
+                aria-haspopup="menu" aria-expanded="false" popovertarget="more-menu">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.3" /><circle cx="12" cy="12" r="1.3" /><circle cx="19" cy="12" r="1.3" /></svg>
+        </button>
+        <div id="more-menu" class="glass-menu" role="menu" aria-labelledby="more" popover>
+          <button id="menu-fav" class="glass-menu__item" role="menuitemcheckbox" aria-checked="false" tabindex="-1">
+            <span class="glass-menu__check"><svg viewBox="0 0 24 24"><polyline points="5 12 10 17 19 7" /></svg></span>
+            <span class="glass-menu__label" data-i18n="favorite"></span>
+          </button>
+          <button id="menu-share" class="glass-menu__item" role="menuitem" tabindex="-1">
+            <span class="glass-menu__check" aria-hidden="true"></span><!-- keeps labels aligned with the checkbox item -->
+            <span class="glass-menu__label" data-i18n="share"></span>
+          </button>
+        </div>
+      </div>
+      <div id="search-wrap" class="glass-search">
+        <svg class="glass-search__icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" /></svg>
+        <input id="search" class="glass-input" type="search" enterkeyhint="search" autocomplete="off" data-i18n-placeholder="searchPh" />
+      </div>
+    </div>
+    <div id="content" class="sheet-content" data-surface="tint"></div>
+  </section>
+
+  <!-- Dock = the sheet's collapsed state. Its plate fades when the card unfolds from it. -->
+  <div id="dock" class="glass-tab-bar-dock">
+    <nav class="glass-tab-bar glass-tab-bar--floating glass-tab-bar--droplet" aria-label="Corsa">
+      <button class="glass-tab-bar__item is-active" data-tab="search" aria-current="page">
+        <span class="glass-tab-bar__icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg></span>
+        <span class="glass-tab-bar__label" data-i18n="tabSearch"></span>
+      </button>
+      <button class="glass-tab-bar__item" data-tab="favorites">
+        <span class="glass-tab-bar__icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z" /></svg></span>
+        <span class="glass-tab-bar__label" data-i18n="favorites"></span>
+      </button>
+      <button class="glass-tab-bar__item" data-tab="profile">
+        <span class="glass-tab-bar__icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4" /><path d="M4 20c1.5-3.5 4.5-5 8-5s6.5 1.5 8 5" /></svg></span>
+        <span class="glass-tab-bar__label" data-i18n="profile"></span>
+      </button>
+    </nav>
+  </div>
+
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <script src="https://unpkg.com/pmtiles@4.5.0/dist/pmtiles.js"></script>
+  <script src="https://unpkg.com/@protomaps/basemaps@5.7.2/dist/basemaps.js"></script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

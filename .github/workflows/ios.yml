@@ -1,0 +1,40 @@
+# Builds an unsigned Corsa.ipa on a GitHub Mac. Sideloadly signs it with a free Apple ID on install.
+name: iOS build
+
+on:
+  push:
+    paths: ["ios/**", ".github/workflows/ios.yml"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Xcode version
+        run: xcodebuild -version
+
+      - name: Generate Xcode project (XcodeGen)
+        run: |
+          brew install xcodegen
+          cd ios && xcodegen generate
+
+      - name: Build (unsigned)
+        run: |
+          xcodebuild -project ios/Corsa.xcodeproj -scheme Corsa -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build -quiet \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+
+      - name: Package .ipa
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/Corsa.app Payload/
+          zip -qry Corsa.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Corsa-ipa
+          path: Corsa.ipa
+          retention-days: 30

@@ -1,0 +1,236 @@
+/* Corsa — iOS-style UI. Controls come from GlassKit; this file adds the sheet, the
+   transit-specific pieces (line chips, waits, timeline) and tunes GlassKit to iOS sizes. */
+:root {
+  color-scheme: light dark;
+  --label: #000;
+  --label-2: rgba(60, 60, 67, 0.6);
+  --label-3: rgba(60, 60, 67, 0.3);
+  --fill: rgba(120, 120, 128, 0.16);
+  --tint: #007aff;
+  --live: #248a3d;      /* systemGreen, darker variant for text contrast on light glass */
+  --warn: #c93400;      /* systemOrange, accessible text variant */
+  --off: #d70015;       /* systemRed, accessible text variant */
+  --glass-bg: rgba(255, 255, 255, 0.68);
+  --glass-edge: rgba(255, 255, 255, 0.7);
+  --glass-shadow: 0 10px 40px rgba(0, 0, 0, 0.16), 0 1px 3px rgba(0, 0, 0, 0.08);
+  --sat: env(safe-area-inset-top, 0px); /* read by app.js for the large detent */
+  --sab: env(safe-area-inset-bottom, 0px); /* read by app.js: the full sheet reaches the screen's bottom */
+  --gl-font-size-base: 17px;            /* iOS body size; GlassKit defaults to 15px */
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --label: #fff;
+    --label-2: rgba(235, 235, 245, 0.6);
+    --label-3: rgba(235, 235, 245, 0.3);
+    --fill: rgba(118, 118, 128, 0.24);
+    --tint: #0a84ff;
+    --live: #30d158;
+    --warn: #ff9f0a;
+    --off: #ff453a;
+    --glass-bg: rgba(30, 30, 32, 0.62);
+    --glass-edge: rgba(255, 255, 255, 0.14);
+    --glass-shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
+  }
+}
+
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+/* App-like page: no rubber-band, no double-tap zoom, no text selection or long-press callouts.
+   overflow: clip — unlike hidden, focus/scrollIntoView can't scroll the page and shift the sheet. */
+html, body { margin: 0; height: 100%; overflow: clip; background: #000; overscroll-behavior: none; -webkit-text-size-adjust: 100%; }
+body {
+  position: fixed; inset: 0;
+  touch-action: manipulation;
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+  font: 17px/1.3 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, "Segoe UI", Roboto, sans-serif;
+  color: var(--label);
+  -webkit-font-smoothing: antialiased;
+}
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+input { -webkit-user-select: text; user-select: text; }
+#map { position: absolute; inset: 0; }
+
+/* The sheet is the one big glass surface (Liquid Glass approximation). */
+.glass {
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: blur(28px) saturate(1.6);
+  backdrop-filter: blur(28px) saturate(1.6);
+  border: 0.5px solid var(--glass-edge);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), var(--glass-shadow);
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root { --glass-bg: #f2f2f7; }
+  .glass { -webkit-backdrop-filter: none; backdrop-filter: none; }
+}
+@media (prefers-reduced-transparency: reduce) and (prefers-color-scheme: dark) { :root { --glass-bg: #1c1c1e; } }
+@media (prefers-contrast: more) { :root { --glass-edge: var(--label-2); --label-2: var(--label); } }
+
+/* Floating map button */
+.fab-stack {
+  position: absolute; right: calc(12px + env(safe-area-inset-right)); top: calc(12px + env(safe-area-inset-top));
+  display: flex; flex-direction: column; gap: 10px; z-index: 5;
+}
+#locate { color: var(--tint); }
+.fab-stack { transition: opacity 0.25s; }
+body:has(#sheet[data-detent="large"]) .fab-stack { opacity: 0; pointer-events: none; } /* map controls hide under a full sheet */
+#locate.active svg { fill: currentColor; }
+
+/* Sheet: fixed height = large detent; translateY shows only the current detent. */
+#sheet {
+  position: absolute; z-index: 10;
+  left: calc(8px + env(safe-area-inset-left)); right: calc(8px + env(safe-area-inset-right));
+  bottom: calc(8px + env(safe-area-inset-bottom));
+  height: var(--sheet-h, 85vh);
+  border-radius: 34px;
+  display: flex; flex-direction: column; overflow: clip;
+  transform: translateY(var(--sheet-y, 50vh));
+  /* iOS sheet curve; the insets animate too when the full sheet docks to the screen edges */
+  transition: transform 0.5s cubic-bezier(0.32, 0.72, 0, 1), left 0.5s cubic-bezier(0.32, 0.72, 0, 1),
+    right 0.5s cubic-bezier(0.32, 0.72, 0, 1), bottom 0.5s cubic-bezier(0.32, 0.72, 0, 1), border-radius 0.5s,
+    opacity 0.3s ease;
+  will-change: transform;
+  /* No glass on glass: GlassKit controls inside the sheet lose their own blur. */
+  --gl-blur: 0px;
+  --gl-blur-light: 0px;
+}
+#more-menu { --gl-blur: 30px; --gl-blur-light: 20px; } /* the menu floats over the map, so it keeps its glass */
+#sheet.dragging { transition: opacity 0.2s ease; }
+/* Collapsed: the card hides behind the dock; it fades in as it unfolds out of the dock. */
+#sheet[data-detent="collapsed"]:not(.dragging) { opacity: 0; pointer-events: none; }
+
+/* Dock (GlassKit floating tab bar), stretched to the card's width so the two line up exactly. */
+#dock {
+  left: calc(8px + env(safe-area-inset-left)); right: calc(8px + env(safe-area-inset-right));
+  bottom: calc(8px + env(safe-area-inset-bottom));
+  transform: none; max-width: none;
+  touch-action: none; /* vertical swipes on the dock pull the card out */
+  --gl-tab-bar-label-size: 11px;
+}
+#dock .glass-tab-bar--floating {
+  width: 100%; border-radius: 34px;
+  transition: background 0.35s ease, border-color 0.35s ease, box-shadow 0.35s ease;
+}
+#dock .glass-tab-bar__item { flex: 1 1 0; } /* equal-width tabs, as iOS lays them out */
+/* With the card open the dock loses its own plate and sits on the card's glass. */
+body.sheet-open #dock .glass-tab-bar--floating {
+  background: transparent; border-color: transparent; box-shadow: none;
+  -webkit-backdrop-filter: none; backdrop-filter: none;
+}
+#dock .glass-tab-bar--floating::before { transition: opacity 0.35s ease; }
+body.sheet-open #dock .glass-tab-bar--floating::before { opacity: 0; } /* GlassKit's gloss highlight */
+/* iOS tints the selected tab with the system accent, not the kit's orange. */
+#dock { --gl-tab-bar-active-color: var(--tint); }
+@media (min-width: 700px) { #dock { right: auto; width: 400px; } }
+@media (prefers-reduced-motion: reduce) { #sheet { transition: none; } }
+@media (min-width: 700px) { #sheet { right: auto; width: 400px; } } /* wide screens: side card like Find My on iPad */
+/* Full sheet docks to the bottom and sides instead of floating, like iOS 26 at the large detent. */
+@media (max-width: 699px) {
+  #sheet[data-detent="large"] { left: 0; right: 0; bottom: 0; border-radius: 34px 34px 0 0; }
+}
+
+.sheet-head { padding: 0 16px 8px; flex: none; touch-action: none; }
+.grabber { display: flex; justify-content: center; width: 100%; height: 22px; align-items: center; }
+.grabber span { width: 36px; height: 5px; border-radius: 3px; background: var(--label-3); }
+.head-row { display: flex; align-items: center; gap: 10px; min-height: 46px; }
+.head-row .glass-pill[hidden] { display: none; }
+.head-title { flex: 1; min-width: 0; }
+.head-title h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.head-title p { margin: 1px 0 0; font-size: 15px; color: var(--label-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.head-title p:empty { display: none; }
+#search-wrap { margin-top: 6px; }
+#search-wrap[hidden] { display: none; }
+#search-wrap .glass-input { --gl-control-height: 44px; }
+
+/* Content ends above the dock (height set by app.js per detent) and fades out at that edge —
+   the HIG scroll edge effect — so nothing ever shows through the tabs. */
+.sheet-content {
+  flex: none; height: var(--content-h, 50vh); overflow: clip; padding: 0 16px 24px;
+  overscroll-behavior: none; touch-action: none;
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent);
+}
+#sheet[data-detent="large"] .sheet-content { overflow-y: auto; touch-action: pan-y; }
+/* The card's "background" inside the scroller still drags the sheet; only lists scroll. */
+.sheet-content :is(.glass-list__section-header, .note, .empty, .attrib, .glass-segmented, .skel-note) { touch-action: none; }
+
+/* Transit pieces inside GlassKit list rows */
+.glass-list { --gl-list-leading-width: auto; }
+.glass-list__leading:has(.chip) { min-width: 52px; justify-content: flex-start; }
+.row-sub { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: center; }
+.row-lines { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 5px; }
+.trip-title { display: inline-flex; gap: 8px; align-items: center; }
+.glass-list__item--interactive { transition: background-color 0.2s, transform 0.15s; }
+.glass-list__item--interactive:active { transform: scale(0.985); }
+
+/* Skeletons: same geometry as the real rows, gentle shimmer (static under reduced motion). */
+.skel { display: block; border-radius: 6px; background: var(--fill); position: relative; overflow: hidden; }
+.skel::after {
+  content: ""; position: absolute; inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.35), transparent);
+  transform: translateX(-100%); animation: shimmer 1.3s infinite;
+}
+@media (prefers-color-scheme: dark) { .skel::after { background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.08), transparent); } }
+@keyframes shimmer { to { transform: translateX(100%); } }
+.skel-title { height: 15px; width: 55%; margin: 3px 0; }
+.skel-sub { height: 12px; width: 75%; margin-top: 8px; }
+.skel-chip { width: 38px; height: 26px; border-radius: 8px; }
+.skel-wait { width: 44px; height: 18px; margin-left: auto; }
+.skel-note { height: 56px; border-radius: 14px; margin-top: 10px; }
+.skel-time { height: 13px; width: 38px; margin-left: auto; margin-right: 8px; }
+.skel-row { pointer-events: none; }
+
+/* Navigation: push slides in from the trailing edge, pop from the leading edge; loaded content fades in. */
+@keyframes nav-push { from { opacity: 0; transform: translateX(28px); } }
+@keyframes nav-pop { from { opacity: 0; transform: translateX(-28px); } }
+@keyframes fade-in { from { opacity: 0; } }
+@keyframes pop-in { from { opacity: 0; transform: scale(0.6); } }
+.nav-push { animation: nav-push 0.35s cubic-bezier(0.32, 0.72, 0, 1); }
+.nav-pop { animation: nav-pop 0.35s cubic-bezier(0.32, 0.72, 0, 1); }
+.fade-in { animation: fade-in 0.25s ease-out; }
+.head-row .glass-pill:not([hidden]) { animation: pop-in 0.3s cubic-bezier(0.32, 0.72, 0, 1); }
+@media (prefers-reduced-motion: reduce) {
+  .skel::after, .nav-push, .nav-pop, .fade-in, .head-row .glass-pill { animation: none !important; }
+}
+.mini { display: inline-flex; gap: 4px; align-items: center; font-variant-numeric: tabular-nums; }
+.chev { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; opacity: 0.4; }
+
+.chip {
+  display: inline-grid; place-items: center; min-width: 38px; height: 26px; padding: 0 7px;
+  border-radius: 8px; font-size: 15px; font-weight: 700; color: #fff; background: #636366; flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.chip.small { min-width: 30px; height: 20px; font-size: 12px; border-radius: 6px; padding: 0 5px; }
+
+.waits { display: flex; align-items: baseline; gap: 6px; flex: none; font-variant-numeric: tabular-nums; color: var(--label); }
+.wait-first { font-size: 20px; font-weight: 600; }
+.wait-more { font-size: 15px; color: var(--label-2); }
+.unit { font-size: 13px; font-weight: 400; color: var(--label-2); margin-left: 1px; }
+.live { color: var(--live); }
+.sched::before { content: "~"; color: var(--label-2); margin-right: 1px; }
+
+.note { display: flex; gap: 8px; align-items: flex-start; margin: 10px 0 0; padding: 10px 12px; border-radius: 14px; font-size: 14px; line-height: 1.35; background: var(--fill); color: var(--label-2); }
+.note b { color: var(--label); font-weight: 600; }
+.note .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--label-3); margin-top: 6px; flex: none; }
+.note.warn .dot { background: var(--warn); }
+.note.off .dot { background: var(--off); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+
+.empty { color: var(--label-2); font-size: 15px; padding: 14px 4px; }
+.attrib { text-align: center; font-size: 11px; color: var(--label-3); margin-top: 10px; }
+
+/* Trip timeline */
+.timeline { list-style: none; margin: 8px 0 0; padding: 0; }
+.stop { display: grid; grid-template-columns: 54px 22px 1fr; align-items: center; min-height: 44px; width: 100%; text-align: left; }
+.stop .t { font-size: 15px; color: var(--label-2); font-variant-numeric: tabular-nums; text-align: right; padding-right: 8px; }
+.stop .rail { position: relative; height: 100%; display: grid; place-items: center; }
+.stop .rail::before { content: ""; position: absolute; top: 0; bottom: 0; width: 4px; background: var(--line, var(--tint)); }
+li:first-child > .stop .rail::before { top: 50%; }
+li:last-child > .stop .rail::before { bottom: 50%; }
+.stop .rail i { position: relative; width: 12px; height: 12px; border-radius: 50%; background: var(--glass-bg); border: 3px solid var(--line, var(--tint)); }
+.stop .n { padding-left: 8px; font-size: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stop.past .n, .stop.past .t { color: var(--label-3); }
+.stop.past .rail::before { opacity: 0.35; }
+.stop.here .n { font-weight: 700; }
+.stop.here .rail i { width: 18px; height: 18px; background: var(--line, var(--tint)); border-color: #fff; }
+
+/* MapLibre chrome hidden; attribution lives in the sheet footer */
+.maplibregl-ctrl-bottom-right, .maplibregl-ctrl-bottom-left { display: none; }
