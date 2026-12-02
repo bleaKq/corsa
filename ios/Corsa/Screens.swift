@@ -36,6 +36,7 @@ struct SearchRoot: View {
                         ForEach(0..<4, id: \.self) { _ in StopRow.placeholder }.redacted(reason: .placeholder)
                     }
                 }
+                .listRowBackground(Color.clear)
             } else {
                 Section("Stops") {
                     ForEach(results) { s in
@@ -44,13 +45,33 @@ struct SearchRoot: View {
                         }
                     }
                 }
+                .listRowBackground(Color.clear)
             }
         }
+        .listStyle(.plain)
+        .scrollDismissesKeyboard(.immediately)
         .overlay { if !query.isEmpty && results.isEmpty { ContentUnavailableView.search(text: query) } }
-        .navigationTitle("Search")
-        .searchable(text: $query, prompt: Text("Stop"))
-        .searchFocused($searching)
-        .onChange(of: searching) { _, now in if now { state.detent = .large } }
+        .sheetRoot {
+            SheetHeader("Search") {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Stop", text: $query)
+                        .focused($searching)
+                        .submitLabel(.search)
+                        .autocorrectionDisabled()
+                    if !query.isEmpty {
+                        Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel(Text("Clear"))
+                    }
+                }
+                .padding(.horizontal, 14)
+                .frame(height: 44)
+                .background(.fill.tertiary, in: .capsule)
+            }
+        }
+        .onChange(of: searching) { _, now in if now { withAnimation(.smooth) { state.detent = .large } } }
         .task { state.location.request() }
         .task(id: originKey) { await load() }   // reload when the user or the map moves ~100 m
         .refreshable { await load() }
@@ -77,14 +98,16 @@ struct FavoritesRoot: View {
                 NavigationLink(value: Route.stop(f)) { StopRow(name: f.name, toward: f.toward) }
             }
             .onDelete { state.favorites.remove(atOffsets: $0) }
+            .listRowBackground(Color.clear)
         }
+        .listStyle(.plain)
         .overlay {
             if state.favorites.isEmpty {
                 ContentUnavailableView("No favorites yet", systemImage: "star",
                                        description: Text("Add a stop from its … menu."))
             }
         }
-        .navigationTitle("Favorites")
+        .sheetRoot { SheetHeader("Favorites") }
     }
 }
 
@@ -107,7 +130,7 @@ struct ProfileRoot: View {
                 LabeledContent("Version", value: "\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—") (\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"))")
             }
         }
-        .navigationTitle("Profile")
+        .sheetRoot { SheetHeader("Profile") }
     }
 }
 
@@ -247,7 +270,8 @@ struct TripView: View {
             }
         }
         .task { await load() }
-        .task { await state.showLine(route: ref.routeId, color: Color(hex: ref.color)) }
+        // onAppear, not task: coming back from a stop pushed on top must redraw the line that stop cleared.
+        .onAppear { Task { await state.showLine(route: ref.routeId, color: Color(hex: ref.color)) } }
         .onDisappear { state.clearLine() }
     }
 
@@ -257,6 +281,42 @@ struct TripView: View {
 }
 
 // MARK: - Shared pieces
+
+/// Find My-style header: a large title right under the grabber, optional control below it.
+/// The navigation bar's large title leaves too much space above itself inside a sheet.
+struct SheetHeader<Accessory: View>: View {
+    let title: LocalizedStringKey
+    let accessory: Accessory
+
+    init(_ title: LocalizedStringKey, @ViewBuilder accessory: () -> Accessory) {
+        self.title = title
+        self.accessory = accessory()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title).font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+            accessory
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 20)
+        .padding(.top, 18)
+        .padding(.bottom, 8)
+    }
+}
+
+extension SheetHeader where Accessory == EmptyView {
+    init(_ title: LocalizedStringKey) { self.init(title) { EmptyView() } }
+}
+
+extension View {
+    /// Tab root: our own header instead of the navigation bar (pushed screens keep the bar and its back button).
+    /// safeAreaBar (iOS 26) blurs the list as it scrolls under the header, like the system bars do.
+    func sheetRoot<Header: View>(@ViewBuilder header: () -> Header) -> some View {
+        toolbarVisibility(.hidden, for: .navigationBar)
+            .safeAreaBar(edge: .top, spacing: 0, content: header)
+    }
+}
 
 struct StopRow: View {
     let name: String

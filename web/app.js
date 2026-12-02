@@ -644,3 +644,6 @@ attachDroplet(dock.querySelector(".glass-tab-bar")); // the drop glides between 
 layoutMap();
 show({ kind: "home" }, { push: false });
 setDetent("medium");
+// Links shared from the app: /?s=<stop_id> opens that stop.
+const sharedStop = new URLSearchParams(location.search).get("s");
+if (sharedStop) openStation(sharedStop);

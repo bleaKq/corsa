@@ -2,7 +2,16 @@ import CoreLocation
 import MapKit
 import SwiftUI
 
-enum AppTab: Hashable { case search, favorites, profile }
+enum AppTab: CaseIterable {
+    case search, favorites, profile
+
+    var title: LocalizedStringKey {
+        switch self { case .search: "Search"; case .favorites: "Favorites"; case .profile: "Profile" }
+    }
+    var icon: String {
+        switch self { case .search: "magnifyingglass"; case .favorites: "star.fill"; case .profile: "person.crop.circle.fill" }
+    }
+}
 
 struct StopRef: Hashable, Codable {
     let id: String
@@ -73,6 +82,26 @@ final class AppState {
         if detent == .dock { detent = .medium }
     }
 
+    /// Tab bar tap: another tab switches; the same tab opens the card, then pops to its root, then tucks it into the dock.
+    func select(_ t: AppTab) {
+        restoreTask?.cancel()
+        restoreDetent = nil
+        withAnimation(.smooth) {
+            if t != tab {
+                tab = t
+                if detent == .dock { detent = .medium }
+            } else if detent == .dock {
+                detent = .medium
+            } else if t == .search, !searchPath.isEmpty {
+                searchPath = []
+            } else if t == .favorites, !favoritesPath.isEmpty {
+                favoritesPath = []
+            } else {
+                detent = .dock
+            }
+        }
+    }
+
     func isFavorite(_ id: String) -> Bool { favorites.contains { $0.id == id } }
     func toggleFavorite(_ stop: StopRef) {
         if isFavorite(stop.id) { favorites.removeAll { $0.id == stop.id } } else { favorites.append(stop) }
@@ -94,12 +123,16 @@ final class AppState {
         }
     }
 
+    private var lineRoute: String?
+
     func showLine(route: String, color: Color?) async {
+        lineRoute = route
         lineColor = color ?? .accentColor
-        lineShape = (try? await API.shape(route: route).lines) ?? []
+        let shape = (try? await API.shape(route: route).lines) ?? []
+        if lineRoute == route { lineShape = shape }   // the trip may have closed while the shape was loading
     }
 
-    func clearLine() { lineShape = [] }
+    func clearLine() { lineRoute = nil; lineShape = [] }
 
     /// A user pan/zoom tucks the card into the dock; it comes back once the map settles (like Apple Maps).
     func cameraMoving() {
@@ -152,6 +185,7 @@ final class Location: NSObject, CLLocationManagerDelegate {
     override init() {
         super.init()
         manager.delegate = self
+        manager.distanceFilter = 50   // Nearby only cares about ~100 m moves; spares the battery and re-renders
     }
 
     func request() {

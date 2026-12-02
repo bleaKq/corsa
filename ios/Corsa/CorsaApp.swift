@@ -36,6 +36,7 @@ struct MapScreen: View {
             UserAnnotation()
         }
         .mapStyle(.standard(pointsOfInterest: .excludingAll))
+        .safeAreaPadding(.bottom, 90)   // keeps the Apple Maps logo and legal link above the dock
         .mapControls {
             MapUserLocationButton()
             MapCompass()
@@ -72,22 +73,61 @@ struct StopMarker: View {
     }
 }
 
+/// Sheet content: the current tab's stack above a full-width tab bar.
+/// In the dock detent only the bar shows and the sheet itself is its plate (like Find My);
+/// taller, the bar gets its own glass capsule.
 struct SheetTabs: View {
     @Environment(AppState.self) private var state
 
     var body: some View {
         @Bindable var state = state
-        TabView(selection: $state.tab) {
-            Tab("Search", systemImage: "magnifyingglass", value: AppTab.search) {
-                NavigationStack(path: $state.searchPath) { SearchRoot().routes() }
-            }
-            Tab("Favorites", systemImage: "star", value: AppTab.favorites) {
-                NavigationStack(path: $state.favoritesPath) { FavoritesRoot().routes() }
-            }
-            Tab("Profile", systemImage: "person.crop.circle", value: AppTab.profile) {
-                NavigationStack { ProfileRoot().sheetGlass() }
+        let docked = state.detent == .dock
+        Group {
+            switch state.tab {
+            case .search: NavigationStack(path: $state.searchPath) { SearchRoot().routes() }
+            case .favorites: NavigationStack(path: $state.favoritesPath) { FavoritesRoot().routes() }
+            case .profile: NavigationStack { ProfileRoot().sheetGlass() }
             }
         }
+        .opacity(docked ? 0 : 1)
+        .allowsHitTesting(!docked)
+        .safeAreaBar(edge: .bottom, spacing: 0) { DockBar(docked: docked) }
+        .animation(.smooth, value: docked)
+    }
+}
+
+struct DockBar: View {
+    @Environment(AppState.self) private var state
+    let docked: Bool
+    @Namespace private var selection
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(AppTab.allCases, id: \.self) { t in
+                let on = state.tab == t
+                Button { state.select(t) } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: t.icon).font(.system(size: 22, weight: .medium)).frame(height: 26)
+                        Text(t.title).font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(on ? Color.accentColor : .primary)
+                    .frame(maxWidth: .infinity, minHeight: 56)
+                    .background {
+                        if on { Capsule().fill(.primary.opacity(0.1)).matchedGeometryEffect(id: "tab", in: selection) }
+                    }
+                    .contentShape(.capsule)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        .padding(4)
+        .background {
+            if !docked { Color.clear.glassEffect(.regular, in: .capsule) }
+        }
+        .padding(.horizontal, docked ? 8 : 14)
+        .padding(.bottom, docked ? 4 : 10)
+        .animation(.smooth, value: state.tab)
     }
 }
 

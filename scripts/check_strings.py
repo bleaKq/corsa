@@ -4,9 +4,10 @@ import glob, json, re, sys
 root = sys.argv[1] if len(sys.argv) > 1 else "ios/Corsa"
 cat = json.load(open(f"{root}/Localizable.xcstrings", encoding="utf-8"))["strings"]
 src = "".join(open(f, encoding="utf-8").read() for f in glob.glob(f"{root}/*.swift"))
-pat = r'(?:Text|Section|Label|Tab|Button|ContentUnavailableView|LabeledContent|navigationTitle)\(\s*"([^"]*)"'
-used = {re.sub(r"\\\(\w+\)", "%lld", m) for m in re.findall(pat, src)}
+pat = r'(?:Text|TextField|SheetHeader|Section|Label|Tab|Button|ContentUnavailableView|LabeledContent|navigationTitle)\(\s*"([^"]*)"|case \.\w+: "([^"]*)"'
+used = {re.sub(r"\\\(\w+\)", "%lld", a or b) for a, b in re.findall(pat, src)} - {"magnifyingglass", "star.fill", "person.crop.circle.fill"}
 missing = sorted(u for u in used if u not in cat)
 untranslated = sorted(k for k, v in cat.items() if set(v.get("localizations", {})) < {"ru", "sr", "sr-Latn"})
-print("used:", len(used), "missing:", missing, "untranslated:", untranslated)
+unused = sorted(k for k in cat if k not in used)
+print("used:", len(used), "missing:", missing, "untranslated:", untranslated, "unused:", unused)
 sys.exit(1 if missing or untranslated else 0)
