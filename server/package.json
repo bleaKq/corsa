@@ -8,6 +8,7 @@
     "start": "node index.mjs"
   },
   "dependencies": {
+    "@protomaps/basemaps": "5.7.2",
     "express": "^4.21.2",
     "gtfs": "^4.17.4"
   }

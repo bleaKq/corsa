@@ -244,7 +244,7 @@ struct ProfileRoot: View {
                 }
             }
             Section("Data") {
-                Text("Timetable: City of Belgrade (GTFS). Map: Apple Maps.")
+                Text("Timetable: City of Belgrade (GTFS). Map: © OpenStreetMap, Protomaps. Street search: Apple Maps.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             Section {
@@ -506,10 +506,52 @@ extension SheetHeader where Accessory == EmptyView {
 
 extension View {
     /// Tab root: our own header instead of the navigation bar (pushed screens keep the bar and its back button).
-    /// safeAreaBar (iOS 26) blurs the list as it scrolls under the header, like the system bars do.
     func sheetRoot<Header: View>(@ViewBuilder header: () -> Header) -> some View {
-        toolbarVisibility(.hidden, for: .navigationBar)
-            .safeAreaBar(edge: .top, spacing: 0, content: header)
+        modifier(SheetRoot(header: header()))
+    }
+}
+
+/// Half-open, the header scrolls away with the list to leave room for content, and an arrow at the
+/// top right brings the list back to the top. Full-screen, the header stays pinned and the list
+/// blurs under it (safeAreaBar's scroll edge effect).
+struct SheetRoot<Header: View>: ViewModifier {
+    @Environment(AppState.self) private var state
+    let header: Header
+    @State private var scrolled: CGFloat = 0
+    @State private var headerHeight: CGFloat = 0
+    @State private var position = ScrollPosition(edge: .top)
+
+    func body(content: Content) -> some View {
+        let pinned = state.detent == .large
+        content
+            .toolbarVisibility(.hidden, for: .navigationBar)
+            .scrollPosition($position)
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, y in
+                scrolled = y
+            }
+            .safeAreaBar(edge: .top, spacing: 0) {
+                header
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
+                    .offset(y: pinned ? 0 : -min(max(scrolled, 0), headerHeight))
+            }
+            .scrollEdgeEffectHidden(!pinned, for: .top)
+            .overlay(alignment: .topTrailing) {
+                if !pinned && scrolled > headerHeight {
+                    Button { withAnimation(.smooth) { position.scrollTo(edge: .top) } } label: {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 15, weight: .semibold))
+                            .frame(width: 36, height: 36)
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: .circle)
+                    .padding(.top, 14)
+                    .padding(.trailing, 16)
+                    .transition(.scale(0.6).combined(with: .opacity))
+                    .accessibilityLabel(Text("Back to top"))
+                }
+            }
+            .animation(.smooth(duration: 0.25), value: !pinned && scrolled > headerHeight)
+            .animation(.smooth, value: pinned)
     }
 }
 
@@ -533,12 +575,11 @@ struct StopRow: View {
             }
             .font(.subheadline).foregroundStyle(.secondary)
             if !lines.isEmpty {
-                HStack(spacing: 10) {
-                    ForEach(lines.prefix(4)) { l in
-                        HStack(spacing: 4) {
-                            LineChip(name: l.name, color: l.color, textColor: l.textColor, small: true)
-                            ArrivalBadge(seconds: l.waits.first ?? 0, tracking: l.tracking, small: true)
-                        }
+                // Just which lines stop here; times are on the stop screen.
+                let unique = lines.reduce(into: [Line]()) { acc, l in if !acc.contains(where: { $0.routeId == l.routeId }) { acc.append(l) } }
+                HStack(spacing: 6) {
+                    ForEach(unique.prefix(7), id: \.routeId) { l in
+                        LineChip(name: l.name, color: l.color, textColor: l.textColor, small: true)
                     }
                 }
             }

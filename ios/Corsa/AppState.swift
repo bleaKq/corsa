@@ -1,5 +1,4 @@
 import CoreLocation
-import MapKit
 import SwiftUI
 
 enum AppTab: CaseIterable {
@@ -67,12 +66,11 @@ final class AppState {
     var favoritesPath: [Route] = []
 
     // Map
-    var camera: MapCameraPosition = .region(MKCoordinateRegion(center: belgrade, latitudinalMeters: 2500, longitudinalMeters: 2500))
+    let map = MapController()
     var center = belgrade
     var stations: [Station] = []
     var lines: [LineRef] = []
     var destination: Place?
-    var visibleStops: [Station] = []
     var selectedStop: String?
     var lineShape: [[CLLocationCoordinate2D]] = []
     var lineColor: Color = .accentColor
@@ -90,7 +88,6 @@ final class AppState {
         async let lineList = try? API.lines()
         if stations.isEmpty, let all = try? await API.stations() {
             stations = all
-            updateVisible(region: nil)
         }
         if lines.isEmpty { lines = await lineList ?? [] }
     }
@@ -141,18 +138,15 @@ final class AppState {
 
     // MARK: map
 
-    private var programmaticMove = true   // the initial camera is ours too
     private var restoreDetent: PresentationDetent?
     private var restoreTask: Task<Void, Never>?
 
     /// Centers a coordinate in the part of the map the medium sheet leaves visible.
-    func focus(_ c: CLLocationCoordinate2D) {
-        programmaticMove = true
-        let span = 0.008
-        withAnimation(.smooth) {
-            camera = .region(MKCoordinateRegion(center: .init(latitude: c.latitude - span * 0.25, longitude: c.longitude),
-                                                span: .init(latitudeDelta: span, longitudeDelta: span)))
-        }
+    func focus(_ c: CLLocationCoordinate2D) { map.focus(c) }
+
+    func centerOnUser() {
+        location.request()
+        if let c = location.coordinate ?? map.userCoordinate { map.center(on: c) }
     }
 
     private var lineRoute: String?
@@ -168,7 +162,6 @@ final class AppState {
 
     /// A user pan/zoom tucks the card into the dock; it comes back once the map settles (like Apple Maps).
     func cameraMoving() {
-        guard !programmaticMove else { return }
         restoreTask?.cancel()
         if restoreDetent == nil, detent != .dock, detent != .large {
             restoreDetent = detent
@@ -176,10 +169,8 @@ final class AppState {
         }
     }
 
-    func cameraSettled(_ region: MKCoordinateRegion) {
-        programmaticMove = false
-        center = region.center
-        updateVisible(region: region)
+    func cameraSettled(_ c: CLLocationCoordinate2D) {
+        center = c
         guard let back = restoreDetent else { return }
         restoreTask = Task {
             try? await Task.sleep(for: .milliseconds(650))
@@ -187,19 +178,6 @@ final class AppState {
             restoreDetent = nil
             withAnimation(.smooth) { detent = back }
         }
-    }
-
-    /// Stops are drawn only when zoomed in, and only those on screen (SwiftUI Map slows down with thousands).
-    private var lastRegion: MKCoordinateRegion?
-    private func updateVisible(region: MKCoordinateRegion?) {
-        guard let r = region ?? lastRegion else { return }
-        lastRegion = r
-        guard r.span.latitudeDelta < 0.03 else { visibleStops = []; return }
-        let latR = r.span.latitudeDelta / 2, lonR = r.span.longitudeDelta / 2
-        visibleStops = stations
-            .filter { abs($0.lat - r.center.latitude) < latR && abs($0.lon - r.center.longitude) < lonR }
-            .prefix(400)
-            .map { $0 }
     }
 
     private static func loadFavorites() -> [StopRef] {

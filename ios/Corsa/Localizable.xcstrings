@@ -266,28 +266,6 @@
         }
       }
     },
-    "Timetable: City of Belgrade (GTFS). Map: Apple Maps.": {
-      "localizations": {
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Расписание: Город Белград (GTFS). Карта: Apple Maps."
-          }
-        },
-        "sr-Latn": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Red vožnje: Grad Beograd (GTFS). Mapa: Apple Maps."
-          }
-        },
-        "sr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ред вожње: Град Београд (GTFS). Мапа: Apple Maps."
-          }
-        }
-      }
-    },
     "Version": {
       "localizations": {
         "ru": {
@@ -856,6 +834,116 @@
           "stringUnit": {
             "state": "translated",
             "value": "Po redu vožnje"
+          }
+        }
+      }
+    },
+    "Show my location": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показать моё местоположение"
+          }
+        },
+        "sr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Прикажи моју локацију"
+          }
+        },
+        "sr-Latn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prikaži moju lokaciju"
+          }
+        }
+      }
+    },
+    "Point north": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Повернуть на север"
+          }
+        },
+        "sr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Окрени ка северу"
+          }
+        },
+        "sr-Latn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Okreni ka severu"
+          }
+        }
+      }
+    },
+    "Zoom": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Масштаб"
+          }
+        },
+        "sr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Зум"
+          }
+        },
+        "sr-Latn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zum"
+          }
+        }
+      }
+    },
+    "Back to top": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Наверх"
+          }
+        },
+        "sr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "На врх"
+          }
+        },
+        "sr-Latn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Na vrh"
+          }
+        }
+      }
+    },
+    "Timetable: City of Belgrade (GTFS). Map: © OpenStreetMap, Protomaps. Street search: Apple Maps.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Расписание: Город Белград (GTFS). Карта: © OpenStreetMap, Protomaps. Поиск улиц: Apple Maps."
+          }
+        },
+        "sr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ред вожње: Град Београд (GTFS). Мапа: © OpenStreetMap, Protomaps. Претрага улица: Apple Maps."
+          }
+        },
+        "sr-Latn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Red vožnje: Grad Beograd (GTFS). Mapa: © OpenStreetMap, Protomaps. Pretraga ulica: Apple Maps."
           }
         }
       }

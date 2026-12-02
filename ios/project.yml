@@ -5,6 +5,11 @@ options:
   deploymentTarget:
     iOS: "26.0"
   developmentLanguage: en
+packages:
+  # Renders our own vector tiles (PMTiles from the server), which MapKit can't.
+  MapLibre:
+    url: https://github.com/maplibre/maplibre-gl-native-distribution
+    exactVersion: 7.1.0
 settings:
   base:
     SWIFT_VERSION: "5.0"
@@ -15,6 +20,8 @@ targets:
     type: application
     platform: iOS
     sources: [Corsa]
+    dependencies:
+      - package: MapLibre
     scheme: {}
     info:
       path: Corsa/Info.plist

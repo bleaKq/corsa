@@ -1,6 +1,7 @@
 import express from "express";
 import { fileURLToPath } from "node:url";
 import { openDb, getStops, getStopsAsGeoJSON, getStoptimes, getTrips, getRoutes, getShapesAsGeoJSON } from "gtfs";
+import * as basemaps from "@protomaps/basemaps";
 import { gtfsConfig, PORT } from "./config.mjs";
 import { belgradeClock, upcoming } from "./arrivals.mjs";
 import { groupDepartures, distM } from "./stations.mjs";
@@ -100,7 +101,7 @@ app.get("/api/nearby", (req, res) => {
     .slice(0, 8);
   res.json(near.map(({ s, d }) => {
     const dep = departures(s.stopIds, 3600);
-    return { id: s.id, name: s.name, toward: s.toward, lat: s.lat, lon: s.lon, distM: Math.round(d), live: dep.live, lines: dep.lines.slice(0, 4) };
+    return { id: s.id, name: s.name, toward: s.toward, lat: s.lat, lon: s.lon, distM: Math.round(d), live: dep.live, lines: dep.lines.slice(0, 10) };
   }));
 });
 
@@ -149,6 +150,21 @@ app.get("/api/routes/:id", (req, res) => {
     routeCache.set(id, { ...routeInfo(id), long_name: routesById.get(id).route_long_name?.trim() || null, directions });
   }
   res.json(routeCache.get(id));
+});
+
+// Map style for the native app: our Serbia PMTiles + Protomaps layers, like the web map.
+// ?theme=dark|light&lang=en|ru|sr. shortcut: fonts/sprites from Protomaps' public assets, self-host before release.
+app.get("/api/style.json", (req, res) => {
+  const flavor = req.query.theme === "light" ? "light" : "dark";
+  const lang = ["en", "ru", "sr"].includes(req.query.lang) ? req.query.lang : "sr";
+  const origin = `${req.get("x-forwarded-proto") ?? req.protocol}://${req.get("host")}`;
+  res.json({
+    version: 8,
+    glyphs: "https://protomaps.github.io/basemaps-assets/fonts/{fontstack}/{range}.pbf",
+    sprite: `https://protomaps.github.io/basemaps-assets/sprites/v4/${flavor}`,
+    sources: { protomaps: { type: "vector", url: `pmtiles://${origin}/tiles/serbia.pmtiles`, attribution: "© OpenStreetMap" } },
+    layers: basemaps.layers("protomaps", basemaps.namedFlavor(flavor), { lang }),
+  });
 });
 
 // Line geometry for drawing on the map.

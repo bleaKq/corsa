@@ -506,7 +506,7 @@ function stationRow(s, withLines) {
   const sub = h("span", { class: "row-sub" }, h("span", { class: "toward" }, towardText(s)));
   if (s.distM != null) sub.append(h("span", { class: "dist" }, t("away", s.distM)));
   const lines = withLines && s.lines?.length
-    ? h("span", { class: "row-lines" }, s.lines.map((l) => h("span", { class: "mini" }, chip(l, true), `${fmtMin(l.waits[0]) < 1 ? t("now") : "~" + fmtMin(l.waits[0])}`)))
+    ? h("span", { class: "row-lines" }, s.lines.slice(0, 4).map((l) => h("span", { class: "mini" }, chip(l, true), `${fmtMin(l.waits[0]) < 1 ? t("now") : "~" + fmtMin(l.waits[0])}`)))
     : null;
   return item({ title: s.name, subtitle: h("span", {}, sub, lines), onclick: () => openStation(s.id, { hint: s }) });
 }

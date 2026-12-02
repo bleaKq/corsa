@@ -1,4 +1,3 @@
-import MapKit
 import SwiftUI
 
 @main
@@ -16,36 +15,27 @@ struct CorsaApp: App {
 /// and the card unfolds from it. The map stays interactive under the sheet.
 struct MapScreen: View {
     @Environment(AppState.self) private var state
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         @Bindable var state = state
-        Map(position: $state.camera) {
-            ForEach(state.lineShape.indices, id: \.self) { i in
-                MapPolyline(coordinates: state.lineShape[i])
-                    .stroke(state.lineColor, style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
-            }
-            ForEach(state.visibleStops) { stop in
-                Annotation(stop.name, coordinate: stop.coordinate, anchor: .center) {
-                    StopMarker(selected: stop.id == state.selectedStop) {
-                        state.open(StopRef(id: stop.id, name: stop.name, toward: stop.toward))
-                    }
-                    .accessibilityLabel(Text(verbatim: stop.name))
+        GeometryReader { geo in
+            CorsaMap(state: state, stations: state.stations, selected: state.selectedStop, line: state.lineShape,
+                     lineColor: state.lineColor, destination: state.destination, dark: scheme == .dark)
+                .ignoresSafeArea()
+                .overlay { TopBlur(height: geo.safeAreaInsets.top + 16) }
+                .overlay(alignment: .topTrailing) {
+                    MapButtons().padding(.top, 8).padding(.trailing, 12)
                 }
-                .annotationTitles(.hidden)
-            }
-            if let place = state.destination {
-                Marker(place.name, systemImage: "mappin", coordinate: place.coordinate).tint(.red)
-            }
-            UserAnnotation()
+                .overlay(alignment: .trailing) {
+                    // Between the buttons and the sheet: the right edge zooms.
+                    EdgeZoom()
+                        .padding(.top, 120)
+                        .padding(.bottom, state.detent == .dock ? 110 : geo.size.height / 2 + 16)
+                }
+                .onAppear { state.map.mediumInset = geo.size.height / 2 }
+                .onChange(of: geo.size.height) { _, h in state.map.mediumInset = h / 2 }
         }
-        .mapStyle(.standard(pointsOfInterest: .excludingAll))
-        .safeAreaPadding(.bottom, 90)   // keeps the Apple Maps logo and legal link above the dock
-        .mapControls {
-            MapUserLocationButton()
-            MapCompass()
-        }
-        .onMapCameraChange(frequency: .continuous) { _ in state.cameraMoving() }
-        .onMapCameraChange(frequency: .onEnd) { ctx in state.cameraSettled(ctx.region) }
         .task { await state.loadStations() }
         .sheet(isPresented: .constant(true)) {
             SheetTabs()
@@ -58,49 +48,40 @@ struct MapScreen: View {
     }
 }
 
-struct StopMarker: View {
-    let selected: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Circle()
-                .fill(.white)
-                .stroke(selected ? Color.accentColor : Color.gray, lineWidth: selected ? 3.5 : 1.5)
-                .frame(width: selected ? 18 : 11, height: selected ? 18 : 11)
-                .frame(width: 30, height: 30)       // bigger tap target than the dot
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .animation(.smooth, value: selected)
-    }
-}
-
-/// Sheet content: the current tab's stack above a full-width tab bar.
-/// In the dock detent only the bar shows and the sheet itself is its plate (like Find My);
-/// taller, the bar gets its own glass capsule.
+/// Sheet content: the current tab's stack, with the tab bar floating over its bottom edge.
+/// Lists scroll under the bar and blur through its glass. In the dock only the bar shows and the
+/// sheet is its plate; taller, the bar's own glass capsule fades in (it doesn't slide).
 struct SheetTabs: View {
     @Environment(AppState.self) private var state
 
     var body: some View {
         @Bindable var state = state
         let docked = state.detent == .dock
-        Group {
-            switch state.tab {
-            case .search: NavigationStack(path: $state.searchPath) { SearchRoot().routes() }
-            case .navigation: NavigationStack { NavigationRoot().sheetGlass() }
-            case .favorites: NavigationStack(path: $state.favoritesPath) { FavoritesRoot().routes() }
-            case .profile: NavigationStack { ProfileRoot().sheetGlass() }
+        ZStack(alignment: .bottom) {
+            Group {
+                switch state.tab {
+                case .search: NavigationStack(path: $state.searchPath) { SearchRoot().routes() }
+                case .navigation: NavigationStack { NavigationRoot().sheetGlass() }
+                case .favorites: NavigationStack(path: $state.favoritesPath) { FavoritesRoot().routes() }
+                case .profile: NavigationStack { ProfileRoot().sheetGlass() }
+                }
             }
+            .safeAreaPadding(.bottom, DockBar.height + DockBar.margin)
+            .opacity(docked ? 0 : 1)
+            .allowsHitTesting(!docked)
+
+            DockBar(docked: docked)
         }
-        .opacity(docked ? 0 : 1)
-        .allowsHitTesting(!docked)
-        .safeAreaBar(edge: .bottom, spacing: 0) { DockBar(docked: docked) }
-        .animation(.smooth, value: docked)
+        // The bar keeps the same gap to the sheet's edge on every side (concentric corners), home indicator or not.
+        .ignoresSafeArea(.container, edges: .bottom)
+        .animation(.smooth(duration: 0.25), value: docked)
     }
 }
 
 struct DockBar: View {
+    static let height: CGFloat = 64
+    static let margin: CGFloat = 12
+
     @Environment(AppState.self) private var state
     let docked: Bool
     @Namespace private var selection
@@ -115,7 +96,7 @@ struct DockBar: View {
                         Text(t.title).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.75)
                     }
                     .foregroundStyle(on ? Color.accentColor : .primary)
-                    .frame(maxWidth: .infinity, minHeight: 56)
+                    .frame(maxWidth: .infinity, minHeight: Self.height - 8)
                     .background {
                         if on { Capsule().fill(.primary.opacity(0.1)).matchedGeometryEffect(id: "tab", in: selection) }
                     }
@@ -127,10 +108,13 @@ struct DockBar: View {
         }
         .padding(4)
         .background {
-            if !docked { Color.clear.glassEffect(.regular, in: .capsule) }
+            if !docked {
+                Color.clear
+                    .glassEffect(.regular, in: .capsule)
+                    .transition(.opacity)
+            }
         }
-        .padding(.horizontal, docked ? 8 : 14)
-        .padding(.bottom, docked ? 4 : 10)
+        .padding(Self.margin)
         .animation(.smooth, value: state.tab)
     }
 }
