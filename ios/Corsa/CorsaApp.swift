@@ -31,10 +31,10 @@ struct MapScreen: View {
                     }
                     .accessibilityLabel(Text(verbatim: stop.name))
                 }
+                .annotationTitles(.hidden)
             }
             UserAnnotation()
         }
-        .annotationTitles(.hidden)
         .mapStyle(.standard(pointsOfInterest: .excludingAll))
         .mapControls {
             MapUserLocationButton()
