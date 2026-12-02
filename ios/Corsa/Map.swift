@@ -381,7 +381,8 @@ struct MapButtons: View {
         .font(.system(size: 17, weight: .medium))
         .foregroundStyle(.primary)
         .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .capsule)
+        // Not .interactive(): interactive glass on a container takes the taps meant for the buttons inside.
+        .glassEffect(.regular, in: .capsule)
     }
 }
 

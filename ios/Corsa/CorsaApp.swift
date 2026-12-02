@@ -33,7 +33,7 @@ struct MapScreen: View {
                 }
             }
                 .ignoresSafeArea()
-                .overlay { TopBlur(height: geo.safeAreaInsets.top + 16) }
+                .overlay { TopBlur(height: (geo.safeAreaInsets.top + 16) / 2) }
                 .overlay(alignment: .topTrailing) {
                     MapButtons().padding(.top, 8).padding(.trailing, 12)
                 }
@@ -60,84 +60,53 @@ struct MapScreen: View {
     }
 }
 
-/// Sheet content: the current tab's stack, with the tab bar floating over its bottom edge.
-/// Lists scroll under the bar and blur through its glass. In the dock only the bar shows and the
-/// sheet is its plate; taller, the bar's own glass capsule fades in (it doesn't slide).
+/// Sheet content: the system tab bar inside the sheet, the way Find My does it (per Apple: a tab
+/// controller presented in the sheet). The system keeps the bar pinned while the sheet is dragged and
+/// fits it to the sheet's corners. In the dock only the bar shows; the content fades in with the height.
 struct SheetTabs: View {
+    /// The docked sheet: just the tab bar with its margins.
+    static let dockHeight: CGFloat = 88
+
     @Environment(AppState.self) private var state
+    @State private var height: CGFloat = 0
+
+    /// 0 in the dock, 1 a good way towards medium. Follows the sheet live while it's dragged.
+    private var reveal: Double {
+        let start = Self.dockHeight + 50, span: CGFloat = 200
+        return Double(min(max((height - start) / span, 0), 1))
+    }
 
     var body: some View {
         @Bindable var state = state
-        let docked = state.detent == .dock
-        ZStack(alignment: .bottom) {
-            Group {
-                switch state.tab {
-                case .search: NavigationStack(path: $state.searchPath) { SearchRoot().routes() }
-                case .navigation: NavigationStack { NavigationRoot().sheetGlass() }
-                case .favorites: NavigationStack(path: $state.favoritesPath) { FavoritesRoot().routes() }
-                case .settings: NavigationStack { SettingsRoot().sheetGlass() }
+        // Taps go through select(): the same tab opens the card, pops to root, then docks it.
+        let selection = Binding(get: { state.tab }, set: { state.select($0) })
+        TabView(selection: selection) {
+            ForEach(AppTab.allCases, id: \.self) { t in
+                Tab(t.title, systemImage: t.icon, value: t) {
+                    Group {
+                        switch t {
+                        case .search: NavigationStack(path: $state.searchPath) { SearchRoot().routes() }
+                        case .navigation: NavigationStack { NavigationRoot().sheetGlass() }
+                        case .favorites: NavigationStack(path: $state.favoritesPath) { FavoritesRoot().routes() }
+                        case .settings: NavigationStack { SettingsRoot().sheetGlass() }
+                        }
+                    }
+                    .environment(\.tabActive, state.tab == t)
+                    .opacity(reveal)
+                    .allowsHitTesting(reveal > 0.6)
+                    // The keyboard owns the bottom while searching.
+                    .toolbarVisibility(state.searching ? .hidden : .visible, for: .tabBar)
                 }
             }
-            .id(state.tab)
-            .transition(.blurReplace)   // tabs swap through a blur, header and button included
-            .opacity(docked ? 0 : 1)
-            .allowsHitTesting(!docked)
-
-            // The keyboard owns the bottom while searching.
-            DockBar(docked: docked)
-                .opacity(state.searching ? 0 : 1)
-                .allowsHitTesting(!state.searching)
         }
-        // The bar keeps the same gap to the sheet's edge on every side (concentric corners), home indicator or not.
-        .ignoresSafeArea(.container, edges: .bottom)
-        .animation(.smooth(duration: 0.25), value: docked)
-        .animation(.smooth(duration: 0.3), value: state.tab)
-        .animation(.smooth(duration: 0.2), value: state.searching)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+        .animation(.smooth(duration: 0.2), value: reveal)
     }
 }
 
-struct DockBar: View {
-    static let height: CGFloat = 64
-    static let margin: CGFloat = 12
-
-    @Environment(AppState.self) private var state
-    @Environment(\.colorScheme) private var scheme
-    let docked: Bool
-    @Namespace private var selection
-
-    var body: some View {
-        HStack(spacing: 0) {
-            ForEach(AppTab.allCases, id: \.self) { t in
-                let on = state.tab == t
-                Button { state.select(t) } label: {
-                    VStack(spacing: 3) {
-                        Image(systemName: t.icon).font(.system(size: 22, weight: .medium)).frame(height: 26)
-                        Text(t.title).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.75)
-                    }
-                    .foregroundStyle(on ? Color.accentColor : .primary)
-                    .frame(maxWidth: .infinity, minHeight: Self.height - 8)
-                    .background {
-                        if on { Capsule().fill(Color.black.opacity(scheme == .dark ? 0.3 : 0.08)).matchedGeometryEffect(id: "tab", in: selection) }
-                    }
-                    .contentShape(.capsule)
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(on ? .isSelected : [])
-            }
-        }
-        .padding(4)
-        .background {
-            if !docked {
-                Color.clear
-                    .glassEffect(.regular, in: .capsule)
-                    .transition(.opacity)
-            }
-        }
-        .padding(Self.margin)
-        // Docked, the sheet is exactly the bar's plate: center it so the gaps above and below match.
-        .frame(maxHeight: docked ? .infinity : nil)
-        .animation(.smooth, value: state.tab)
-    }
+extension EnvironmentValues {
+    /// Whether this tab is the one on screen: its header blurs in when it becomes active.
+    @Entry var tabActive = true
 }
 
 extension View {
@@ -156,7 +125,5 @@ extension View {
     func sheetGlass() -> some View {
         scrollContentBackground(.hidden)
             .containerBackground(.clear, for: .navigation)
-            // Scroll the last row clear of the floating tab bar.
-            .contentMargins(.bottom, DockBar.height + DockBar.margin + 8, for: .scrollContent)
     }
 }

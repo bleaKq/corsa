@@ -55,7 +55,7 @@ enum Route: Hashable {
 
 extension PresentationDetent {
     /// The dock: only the tab bar shows; the card unfolds from it.
-    static let dock = Self.height(96)
+    static let dock = Self.height(SheetTabs.dockHeight)
 }
 
 let belgrade = CLLocationCoordinate2D(latitude: 44.8166, longitude: 20.4601)

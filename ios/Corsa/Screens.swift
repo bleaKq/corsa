@@ -13,7 +13,6 @@ struct SearchRoot: View {
     @State private var streets = StreetSearch()
     @State private var open = false
     @FocusState private var searching: Bool
-    @Namespace private var glass
 
     private var origin: CLLocationCoordinate2D { state.location.coordinate ?? state.center }
     private var originKey: String { String(format: "%.3f,%.3f", origin.latitude, origin.longitude) } // ~100 m steps
@@ -37,7 +36,13 @@ struct SearchRoot: View {
     var body: some View {
         List {
             if query.isEmpty {
-                Section(header: state.location.coordinate == nil ? Text("Around map center") : Text("Nearby")) {
+                Section {
+                    // A row, not a section header: plain-list headers stick to the top instead of scrolling away.
+                    (state.location.coordinate == nil ? Text("Around map center") : Text("Nearby"))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityAddTraits(.isHeader)
+                        .listRowSeparator(.hidden)
                     if let nearby {
                         if nearby.isEmpty { Text("No departures in the next 90 minutes.").foregroundStyle(.secondary) }
                         ForEach(nearby) { s in
@@ -106,23 +111,32 @@ struct SearchRoot: View {
             state.searching = now
             if now { withAnimation(.smooth) { state.detent = .large } }
         }
-        .onDisappear { state.searching = false }
+        .onChange(of: state.tab) { _, tab in if tab != .search, open { closeSearch() } }
         .task { state.location.request() }
         .task(id: originKey) { await refreshEvery30s(load) }   // restarts when the user or the map moves ~100 m
         .refreshable { await load() }
     }
 
-    /// The round search button stretches into a full search bar in place of the title (glass morph).
+    /// The round search button stretches into a full search bar in place of the title:
+    /// it is one glass capsule whose width animates, so the bar flows out of the button.
     private var header: some View {
         GlassEffectContainer(spacing: 10) {
             HStack(spacing: 10) {
-                if open {
-                    HStack(spacing: 8) {
-                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                if !open {
+                    Text("Search").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                        .transition(.opacity)
+                    Spacer(minLength: 0)
+                }
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(open ? .secondary : .primary)
+                    if open {
                         TextField("Street, stop or line", text: $query)
                             .focused($searching)
                             .submitLabel(.search)
                             .autocorrectionDisabled()
+                            .transition(.opacity)
                         if !query.isEmpty {
                             Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
                                 .buttonStyle(.plain)
@@ -130,28 +144,21 @@ struct SearchRoot: View {
                                 .accessibilityLabel(Text("Clear"))
                         }
                     }
-                    .padding(.horizontal, 14)
-                    .frame(height: 44)
-                    .glassEffect(.regular.interactive(), in: .capsule)
-                    .glassEffectID("search", in: glass)
+                }
+                .padding(.horizontal, open ? 14 : 0)
+                .frame(width: open ? nil : 44, height: 44)
+                .frame(maxWidth: open ? .infinity : nil, alignment: .leading)
+                .contentShape(.capsule)
+                .onTapGesture { if !open { openSearch() } }
+                .glassEffect(.regular.interactive(), in: .capsule)
+                .accessibilityAddTraits(open ? [] : .isButton)
 
-                    Button { closeSearch() } label: {
-                        Image(systemName: "xmark").font(.system(size: 17, weight: .semibold)).frame(width: 44, height: 44)
-                    }
-                    .buttonStyle(.plain)
-                    .glassEffect(.regular.interactive(), in: .circle)
-                    .glassEffectID("close", in: glass)
-                    .accessibilityLabel(Text("Close"))
-                } else {
-                    Text("Search").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                    Spacer(minLength: 0)
-                    Button { openSearch() } label: {
-                        Image(systemName: "magnifyingglass").font(.system(size: 17, weight: .semibold)).frame(width: 44, height: 44)
-                    }
-                    .buttonStyle(.plain)
-                    .glassEffect(.regular.interactive(), in: .circle)
-                    .glassEffectID("search", in: glass)
-                    .accessibilityLabel(Text("Search"))
+                if open {
+                    Button { closeSearch() } label: { HeaderButtonLabel(systemImage: "xmark") }
+                        .buttonStyle(.plain)
+                        .glassEffect(.regular.interactive(), in: .circle)
+                        .transition(.scale(0.5).combined(with: .opacity))
+                        .accessibilityLabel(Text("Close"))
                 }
             }
         }
@@ -431,6 +438,7 @@ struct StopView: View {
             }
         }
         .navigationTitle(Text(verbatim: stop.name))
+        .navigationBarTitleDisplayMode(.inline)
         .navigationSubtitle(TowardText(toward: detail?.toward ?? stop.toward).text)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -493,6 +501,7 @@ struct TripView: View {
                     }
                 }
             }
+            .timelineList()
             .task(id: trip?.tripId) {
                 if let id = trip?.stops.first(where: { $0.stopId == ref.fromStop })?.id { proxy.scrollTo(id, anchor: .center) }
             }
@@ -522,8 +531,10 @@ struct TripView: View {
             .foregroundStyle(past ? Color.secondary : Color.primary)
         return NavigationLink(value: Route.stop(StopRef(id: s.stopId, name: s.name ?? "", toward: toward))) {
             TimelineRow(color: lineColor, first: i == 0, last: i == until.count - 1,
-                        dimAbove: past, dimBelow: nextPast, current: here, leadingWidth: 44,
-                        leading: ArrivalBadge(seconds: until[i], tracking: Tracking(trip.source), small: true).opacity(past ? 0 : 1),
+                        dimAbove: past, dimBelow: nextPast, current: here, leadingWidth: 48,
+                        leading: Text(verbatim: clockTime(s.sec))
+                            .font(.subheadline).monospacedDigit()
+                            .foregroundStyle(past ? Color.secondary : Color.primary),
                         label: name)
         }
         .timelineRowInsets()
@@ -533,6 +544,12 @@ struct TripView: View {
     private func load() async {
         do { trip = try await API.trip(ref.tripId); failed = false } catch { if trip == nil { failed = true } }
     }
+}
+
+/// "07:05" from seconds since midnight (past-midnight trips wrap).
+func clockTime(_ timeOfDay: Int) -> String {
+    let t = ((timeOfDay % 86400) + 86400) % 86400
+    return String(format: "%02d:%02d", t / 3600, t % 3600 / 60)
 }
 
 /// Seconds from now to a time of day; trips crossing midnight wrap within ±12 h.
@@ -581,6 +598,7 @@ struct LineView: View {
                     .redacted(reason: .placeholder)
             }
         }
+        .timelineList()
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
@@ -681,9 +699,13 @@ struct SheetRoot<Header: View>: ViewModifier {
     @State private var headerHeight: CGFloat = 0
     @State private var position = ScrollPosition(edge: .top)
 
+    @Environment(\.tabActive) private var active
+
     func body(content: Content) -> some View {
         let pinned = state.detent == .large
         content
+            .opacity(active ? 1 : 0)   // the body swaps instantly; only the header blurs across
+            .animation(nil, value: active)
             .toolbarVisibility(.hidden, for: .navigationBar)
             .scrollPosition($position)
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, y in
@@ -693,10 +715,13 @@ struct SheetRoot<Header: View>: ViewModifier {
                 header
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
                     .offset(y: pinned ? 0 : -min(max(scrolled, 0), headerHeight))
+                    .blur(radius: active ? 0 : 10)
+                    .opacity(active ? 1 : 0)
+                    .animation(.smooth(duration: 0.3), value: active)
             }
             .scrollEdgeEffectHidden(!pinned, for: .top)
             .overlay(alignment: .topTrailing) {
-                if !pinned && scrolled > headerHeight {
+                if active && !pinned && scrolled > headerHeight {
                     Button { withAnimation(.smooth) { position.scrollTo(edge: .top) } } label: {
                         Image(systemName: "arrow.up")
                             .font(.system(size: 15, weight: .semibold))
@@ -800,8 +825,11 @@ struct ArrivalBadge: View {
             .font(small ? .subheadline.weight(.semibold) : .title3.weight(.semibold))
             .monospacedDigit()                                   // equal-width digits: no jitter while the drum rolls
             .contentTransition(.numericText(value: Double(m)))   // the drum roll
+            .lineLimit(1)
+            .fixedSize()
             .padding(.horizontal, small ? 6 : 8)
             .frame(minWidth: side, minHeight: side)
+            .background(.primary.opacity(0.08), in: .capsule)
             .overlay {
                 if let c = tracking.color { Capsule().strokeBorder(c, lineWidth: 2) }
             }
@@ -832,6 +860,8 @@ struct WaitsView: View {
             ForEach(Array(waits.dropFirst().prefix(2).enumerated()), id: \.offset) { _, w in
                 Text(verbatim: String(minutes(w)))
                     .monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize()
                     .contentTransition(.numericText(value: Double(minutes(w))))
                     .foregroundStyle(.secondary)
             }
@@ -871,6 +901,7 @@ struct TimelineRow<Leading: View, Title: View>: View {
                 Rectangle().fill(last ? Color.clear : color.opacity(dimBelow ? 0.35 : 1))
             }
             .frame(width: 4)
+            .padding(.vertical, -0.5)
             .padding(.leading, (leadingWidth > 0 ? leadingWidth + 12 : 0) + 7)
         }
     }
@@ -878,7 +909,14 @@ struct TimelineRow<Leading: View, Title: View>: View {
 
 extension View {
     func timelineRowInsets() -> some View {
-        listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16)).listRowSeparator(.hidden)
+        listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+    }
+
+    /// Plain list without cell plates or a minimum row height: grouped cells left gaps in the stripe.
+    func timelineList() -> some View {
+        listStyle(.plain).environment(\.defaultMinListRowHeight, 0)
     }
 }
 
