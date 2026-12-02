@@ -90,15 +90,21 @@ final class AppState {
         didSet { UserDefaults.standard.set(language, forKey: "language") }
     }
     var theme: AppTheme = AppTheme(rawValue: UserDefaults.standard.string(forKey: "theme") ?? "") ?? .system {
-        didSet { UserDefaults.standard.set(theme.rawValue, forKey: "theme") }
+        didSet { UserDefaults.standard.set(theme.rawValue, forKey: "theme"); applyTheme() }
     }
     /// The search field is open: the keyboard is up, so the tab bar steps aside.
     var searching = false
 
     var locale: Locale { language.isEmpty ? .current : Locale(identifier: language) }
-    var colorScheme: ColorScheme? {
-        switch theme { case .system: nil; case .light: .light; case .dark: .dark }
+    /// Light/dark is set on the windows, not with preferredColorScheme: that rebuilt the sheet
+    /// without its glass (it turned opaque white). Windows also cover sheets and the map.
+    func applyTheme() {
+        let style: UIUserInterfaceStyle = switch theme { case .system: .unspecified; case .light: .light; case .dark: .dark }
+        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+            for window in scene.windows { window.overrideUserInterfaceStyle = style }
+        }
     }
+
     /// Language for map labels. The tiles carry Serbian only in Cyrillic, so both Serbian variants map to "sr".
     var mapLanguage: String {
         let code = language.isEmpty ? (Bundle.main.preferredLocalizations.first ?? "en") : language

@@ -13,6 +13,7 @@ struct SearchRoot: View {
     @State private var streets = StreetSearch()
     @State private var open = false
     @FocusState private var searching: Bool
+    @Namespace private var glass
 
     private var origin: CLLocationCoordinate2D { state.location.coordinate ?? state.center }
     private var originKey: String { String(format: "%.3f,%.3f", origin.latitude, origin.longitude) } // ~100 m steps
@@ -117,26 +118,18 @@ struct SearchRoot: View {
         .refreshable { await load() }
     }
 
-    /// The round search button stretches into a full search bar in place of the title:
-    /// it is one glass capsule whose width animates, so the bar flows out of the button.
+    /// The round button stays where it is and turns into a close button; the search field flows
+    /// out of it to the left in place of the title (glass shapes in one container morph together).
     private var header: some View {
-        GlassEffectContainer(spacing: 10) {
+        GlassEffectContainer(spacing: 24) {
             HStack(spacing: 10) {
-                if !open {
-                    Text("Search").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                        .transition(.opacity)
-                    Spacer(minLength: 0)
-                }
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(open ? .secondary : .primary)
-                    if open {
+                if open {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                         TextField("Street, stop or line", text: $query)
                             .focused($searching)
                             .submitLabel(.search)
                             .autocorrectionDisabled()
-                            .transition(.opacity)
                         if !query.isEmpty {
                             Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
                                 .buttonStyle(.plain)
@@ -144,31 +137,32 @@ struct SearchRoot: View {
                                 .accessibilityLabel(Text("Clear"))
                         }
                     }
+                    .padding(.horizontal, 14)
+                    .frame(height: 44)
+                    .glassEffect(.regular.interactive(), in: .capsule)
+                    .glassEffectID("field", in: glass)
+                } else {
+                    Text("Search").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .transition(.opacity)
                 }
-                .padding(.horizontal, open ? 14 : 0)
-                .frame(width: open ? nil : 44, height: 44)
-                .frame(maxWidth: open ? .infinity : nil, alignment: .leading)
-                .contentShape(.capsule)
-                .onTapGesture { if !open { openSearch() } }
-                .glassEffect(.regular.interactive(), in: .capsule)
-                .accessibilityAddTraits(open ? [] : .isButton)
-
-                if open {
-                    Button { closeSearch() } label: { HeaderButtonLabel(systemImage: "xmark") }
-                        .buttonStyle(.plain)
-                        .glassEffect(.regular.interactive(), in: .circle)
-                        .transition(.scale(0.5).combined(with: .opacity))
-                        .accessibilityLabel(Text("Close"))
+                Button { open ? closeSearch() : openSearch() } label: {
+                    HeaderButtonLabel(systemImage: open ? "xmark" : "magnifyingglass")
                 }
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: .circle)
+                .glassEffectID("button", in: glass)
+                .accessibilityLabel(open ? Text("Close") : Text("Search"))
             }
         }
         .sheetHeaderPadding()
     }
 
     private func openSearch() {
-        withAnimation(.smooth) { open = true }
+        withAnimation(.smooth(duration: 0.35)) { open = true }
         Task {
-            try? await Task.sleep(for: .milliseconds(80))   // focus once the field exists
+            // Keyboard and the sheet growing to full height only after the morph, so they don't fight it.
+            try? await Task.sleep(for: .milliseconds(350))
             searching = true
         }
     }
@@ -361,7 +355,6 @@ struct SettingsRoot: View {
         .sheet(isPresented: $showProfile) {
             ProfileSheet()
                 .environment(\.locale, state.locale)
-                .preferredColorScheme(state.colorScheme)
         }
     }
 }
@@ -722,17 +715,13 @@ struct SheetRoot<Header: View>: ViewModifier {
             .scrollEdgeEffectHidden(!pinned, for: .top)
             .overlay(alignment: .topTrailing) {
                 if active && !pinned && scrolled > headerHeight {
-                    Button { withAnimation(.smooth) { position.scrollTo(edge: .top) } } label: {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 15, weight: .semibold))
-                            .frame(width: 36, height: 36)
+                    // Same size and spot as the header's own round button that just scrolled away.
+                    HeaderButton(systemImage: "arrow.up", label: "Back to top") {
+                        withAnimation(.smooth) { position.scrollTo(edge: .top) }
                     }
-                    .buttonStyle(.plain)
-                    .glassEffect(.regular.interactive(), in: .circle)
-                    .padding(.top, 14)
-                    .padding(.trailing, 16)
+                    .padding(.top, 18)
+                    .padding(.trailing, 20)
                     .transition(.scale(0.6).combined(with: .opacity))
-                    .accessibilityLabel(Text("Back to top"))
                 }
             }
             .animation(.smooth(duration: 0.25), value: !pinned && scrolled > headerHeight)

@@ -367,7 +367,7 @@ struct MapButtons: View {
     var body: some View {
         VStack(spacing: 0) {
             Button { state.centerOnUser() } label: {
-                Image(systemName: "location").frame(width: 44, height: 44)
+                Image(systemName: "location").frame(width: 44, height: 44).contentShape(.rect)
             }
             .accessibilityLabel(Text("Show my location"))
             Divider().frame(width: 26)
@@ -375,6 +375,7 @@ struct MapButtons: View {
                 Image(systemName: "location.north.line")
                     .rotationEffect(.degrees(-state.map.direction))
                     .frame(width: 44, height: 44)
+                    .contentShape(.rect)   // plain buttons only hit the glyph's pixels otherwise
             }
             .accessibilityLabel(Text("Point north"))
         }
