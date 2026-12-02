@@ -10,3 +10,4 @@ ios/Corsa/Info.plist
 build/
 *.ipa
 .DS_Store
+build-out/

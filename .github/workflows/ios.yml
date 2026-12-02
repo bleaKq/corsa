@@ -1,40 +1,51 @@
 # Builds an unsigned Corsa.ipa on a GitHub Mac. Sideloadly signs it with a free Apple ID on install.
+#   dev  — fast lane: Debug build, no checks. For trying UI tweaks on the phone.
+#   main — full lane: server tests + string catalog check, then a Release build.
 name: iOS build
 
 on:
   push:
-    paths: ["ios/**", ".github/workflows/ios.yml"]
+    branches: [dev, main]
+    paths: ["ios/**", "server/**", "scripts/**", ".github/workflows/ios.yml"]
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: macos-26
     timeout-minutes: 30
+    env:
+      CONFIG: ${{ github.ref_name == 'main' && 'Release' || 'Debug' }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Xcode version
-        run: xcodebuild -version
+      - name: Server tests
+        if: github.ref_name == 'main'
+        run: cd server && node --test
+
+      - name: String catalog check
+        if: github.ref_name == 'main'
+        run: python3 scripts/check_strings.py
 
       - name: Generate Xcode project (XcodeGen)
         run: |
           brew install xcodegen
           cd ios && xcodegen generate
 
-      - name: Build (unsigned)
+      - name: Build (unsigned, ${{ env.CONFIG }})
         run: |
-          xcodebuild -project ios/Corsa.xcodeproj -scheme Corsa -configuration Release \
+          xcodebuild -project ios/Corsa.xcodeproj -scheme Corsa -configuration "$CONFIG" \
             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build -quiet \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} build
 
       - name: Package .ipa
         run: |
           mkdir Payload
-          cp -R build/Build/Products/Release-iphoneos/Corsa.app Payload/
+          cp -R "build/Build/Products/$CONFIG-iphoneos/Corsa.app" Payload/
           zip -qry Corsa.ipa Payload
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Corsa-ipa
+          name: Corsa-${{ github.ref_name }}
           path: Corsa.ipa
-          retention-days: 30
+          retention-days: 14

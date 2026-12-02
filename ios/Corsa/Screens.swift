@@ -104,7 +104,7 @@ struct ProfileRoot: View {
                     .font(.footnote).foregroundStyle(.secondary)
             }
             Section {
-                LabeledContent("Version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—")
+                LabeledContent("Version", value: "\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—") (\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"))")
             }
         }
         .navigationTitle("Profile")
