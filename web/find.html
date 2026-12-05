@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111">
+<title>Поиск по треку</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  :root { --bg:#111; --ink:#f4f4f4; --mut:#9a9a9a; --acc:#fc4c02; --ok:#22c55e; --me:#3b82f6; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--ink);
+    font:15px/1.4 -apple-system, system-ui, sans-serif; }
+  #map { position:fixed; inset:0; }
+  .panel { position:fixed; left:8px; right:8px; bottom:calc(8px + env(safe-area-inset-bottom));
+    background:rgba(17,17,17,.92); backdrop-filter:blur(10px); border-radius:16px; padding:12px;
+    z-index:1000; box-shadow:0 6px 24px rgba(0,0,0,.4); max-width:560px; margin:0 auto; }
+  .big { font-size:22px; font-weight:700; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
+  button, label.btn { flex:1 1 0; min-height:44px; padding:0 6px; font-size:14px !important; border:0; border-radius:12px;
+    background:#262626; color:var(--ink); font:inherit; font-weight:600; cursor:pointer;
+    display:inline-flex; align-items:center; justify-content:center; white-space:nowrap; }
+  button.on { background:var(--acc); }
+  input[type=file] { display:none; }
+  .mut { color:var(--mut); font-size:13px; }
+  .legend { display:flex; gap:12px; flex-wrap:wrap; margin-top:6px; }
+  .legend i { display:inline-block; width:14px; height:4px; border-radius:2px; vertical-align:middle; margin-right:4px; }
+  #hint { position:fixed; top:calc(8px + env(safe-area-inset-top)); left:8px; right:8px; z-index:1000;
+    background:rgba(17,17,17,.92); border-radius:12px; padding:10px 12px; max-width:560px; margin:0 auto; display:none; }
+  .me-dot { width:18px; height:18px; border-radius:50%; background:var(--me); border:3px solid #fff;
+    box-shadow:0 0 0 2px rgba(59,130,246,.4); }
+  .me-arrow { position:absolute; left:50%; top:50%; width:0; height:0; margin:-26px 0 0 -7px;
+    border:7px solid transparent; border-bottom:14px solid var(--me); transform-origin:7px 26px; display:none; }
+  .stop-pin { background:#fbbf24; color:#111; border-radius:50%; width:26px; height:26px; display:flex;
+    align-items:center; justify-content:center; font-weight:800; font-size:12px; border:2px solid #111; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="hint"></div>
+<div class="panel">
+  <div id="status" class="big">Загрузи GPX со Strava</div>
+  <div id="sub" class="mut">Strava → тренировка → «…» → Экспорт GPX. Можно несколько файлов.</div>
+  <div class="legend mut">
+    <span><i style="background:var(--acc)"></i>ещё не проверено</span>
+    <span><i style="background:var(--ok)"></i>прошёл рядом</span>
+    <span><i style="background:#fbbf24;height:10px;width:10px;border-radius:50%"></i>остановки</span>
+  </div>
+  <div class="row">
+    <label class="btn">GPX файлы<input id="file" type="file" accept=".gpx,application/gpx+xml,application/xml,text/xml" multiple></label>
+    <button id="locate">Где я</button>
+    <button id="follow">Следить</button>
+    <button id="sat">Спутник</button>
+  </div>
+  <div class="row">
+    <button id="stops">Остановки</button>
+    <button id="reset">Сброс проверки</button>
+    <button id="clear">Удалить треки</button>
+  </div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+{
+  const COVER_M = 15;          // track counts as "checked" if I've been this close
+  const STOP_M = 15, STOP_S = 30;
+  const LS = k => 'find.' + k;
+  const store = {
+    get(k, d) { try { return JSON.parse(localStorage.getItem(LS(k))) ?? d; } catch { return d; } },
+    set(k, v) { try { localStorage.setItem(LS(k), JSON.stringify(v)); } catch {} },
+  };
+
+  const $ = id => document.getElementById(id);
+  const map = L.map('map', { zoomControl: false, attributionControl: true }).setView([44.8, 20.46], 13);
+  const osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OSM' });
+  const sat = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    { maxZoom: 19, attribution: '© Esri' });
+  osm.addTo(map);
+
+  // ---------- geometry ----------
+  const R = 6371000, rad = d => d * Math.PI / 180;
+  function dist(a, b) {
+    const x = rad(b.lon - a.lon) * Math.cos(rad((a.lat + b.lat) / 2)), y = rad(b.lat - a.lat);
+    return Math.sqrt(x * x + y * y) * R;
+  }
+  // nearest point on segment a-b to p, in local meters
+  function onSeg(p, a, b) {
+    const k = Math.cos(rad(p.lat));
+    const ax = (a.lon - p.lon) * k, ay = a.lat - p.lat, bx = (b.lon - p.lon) * k, by = b.lat - p.lat;
+    const dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy;
+    let t = L2 ? -(ax * dx + ay * dy) / L2 : 0; t = Math.max(0, Math.min(1, t));
+    const x = ax + t * dx, y = ay + t * dy;
+    return { d: rad(Math.sqrt(x * x + y * y)) * R, t };
+  }
+
+  // ---------- data ----------
+  let tracks = store.get('tracks', []);       // [{name, pts:[{lat,lon,t,km}]}]
+  let covered = store.get('covered', {});     // {trackIdx: [pointIdx,...]}
+  let trail = store.get('trail', []);         // my search path [[lat,lon],...]
+  const covSets = {};
+  const covSet = i => covSets[i] ??= new Set(covered[i] || []);
+
+  function parseGPX(text, name) {
+    const doc = new DOMParser().parseFromString(text, 'application/xml');
+    const nodes = [...doc.querySelectorAll('trkpt, rtept')];
+    if (!nodes.length) return null;
+    const trkName = doc.querySelector('trk > name, rte > name, metadata > name')?.textContent?.trim();
+    let km = 0, prev = null;
+    const pts = nodes.map(n => {
+      const p = { lat: +n.getAttribute('lat'), lon: +n.getAttribute('lon') };
+      const tm = n.querySelector('time')?.textContent;
+      p.t = tm ? Date.parse(tm) : null;
+      if (prev) km += dist(prev, p) / 1000;
+      p.km = +km.toFixed(3); prev = p;
+      return p;
+    }).filter(p => isFinite(p.lat) && isFinite(p.lon));
+    return { name: trkName || name.replace(/\.gpx$/i, ''), pts };
+  }
+
+  function findStops(pts) {
+    const out = [];
+    let i = 0;
+    while (i < pts.length - 1) {
+      // time gap (auto-pause) between consecutive points
+      if (pts[i].t && pts[i + 1].t && pts[i + 1].t - pts[i].t >= STOP_S * 1000 && dist(pts[i], pts[i + 1]) < STOP_M * 3) {
+        out.push({ p: pts[i], from: pts[i].t, sec: (pts[i + 1].t - pts[i].t) / 1000 }); i++; continue;
+      }
+      let j = i + 1;
+      while (j < pts.length && dist(pts[i], pts[j]) < STOP_M) j++;
+      const a = pts[i], b = pts[j - 1];
+      if (a.t && b.t && (b.t - a.t) / 1000 >= STOP_S) { out.push({ p: a, from: a.t, sec: (b.t - a.t) / 1000 }); i = j; }
+      else i++;
+    }
+    return out;
+  }
+
+  // ---------- drawing ----------
+  const trackLayer = L.layerGroup().addTo(map);
+  const stopLayer = L.layerGroup().addTo(map);
+  const trailLine = L.polyline(trail, { color: '#3b82f6', weight: 3, opacity: .7, dashArray: '4 6' }).addTo(map);
+  let showStops = store.get('showStops', true);
+
+  const fmtT = t => t ? new Date(t).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '—';
+  const fmtD = t => t ? new Date(t).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' }) : '';
+  const fmtM = m => m < 1000 ? Math.round(m) + ' м' : (m / 1000).toFixed(2) + ' км';
+  const fmtS = s => s < 90 ? Math.round(s) + ' с' : Math.round(s / 60) + ' мин';
+
+  function drawTracks() {
+    trackLayer.clearLayers();
+    tracks.forEach((tr, ti) => {
+      const cs = covSet(ti);
+      let run = [], state = null;
+      const flush = () => {
+        if (run.length > 1) L.polyline(run, { color: state ? '#22c55e' : '#fc4c02', weight: 6, opacity: .9 })
+          .bindPopup(`<b>${esc(tr.name)}</b><br>${fmtD(tr.pts[0].t)}`).addTo(trackLayer);
+      };
+      tr.pts.forEach((p, i) => {
+        const s = cs.has(i);
+        if (s !== state) { const last = run[run.length - 1]; flush(); run = last ? [last] : []; state = s; }
+        run.push([p.lat, p.lon]);
+      });
+      flush();
+      const a = tr.pts[0], z = tr.pts[tr.pts.length - 1];
+      L.circleMarker([a.lat, a.lon], { radius: 7, color: '#fff', fillColor: '#16a34a', fillOpacity: 1, weight: 2 })
+        .bindPopup(`Старт: ${fmtT(a.t)}`).addTo(trackLayer);
+      L.circleMarker([z.lat, z.lon], { radius: 7, color: '#fff', fillColor: '#dc2626', fillOpacity: 1, weight: 2 })
+        .bindPopup(`Финиш: ${fmtT(z.t)}`).addTo(trackLayer);
+    });
+  }
+
+  function drawStops() {
+    stopLayer.clearLayers();
+    if (!showStops) return;
+    tracks.forEach(tr => findStops(tr.pts).forEach((s, n) => {
+      L.marker([s.p.lat, s.p.lon], {
+        icon: L.divIcon({ className: '', html: `<div class="stop-pin">${n + 1}</div>`, iconSize: [26, 26], iconAnchor: [13, 13] })
+      }).bindPopup(`<b>Остановка ${n + 1}</b><br>${fmtT(s.from)}, стоял ${fmtS(s.sec)}<br>${s.p.km.toFixed(2)} км от старта`)
+        .addTo(stopLayer);
+    }));
+    $('stops').classList.toggle('on', showStops);
+  }
+
+  function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]); }
+
+  function fitAll() {
+    const all = tracks.flatMap(t => t.pts.map(p => [p.lat, p.lon]));
+    if (all.length) map.fitBounds(all, { padding: [30, 30] });
+  }
+
+  function saveCovered() {
+    for (const k in covSets) covered[k] = [...covSets[k]];
+    store.set('covered', covered);
+  }
+
+  function refreshAll() { drawTracks(); drawStops(); updateStatus(); }
+
+  // ---------- my position ----------
+  const meIcon = L.divIcon({ className: '', html: '<div style="position:relative"><div class="me-arrow" id="arrow"></div><div class="me-dot"></div></div>', iconSize: [18, 18], iconAnchor: [9, 9] });
+  let me = null, meMarker = null, accCircle = null, nearLine = null, watchId = null, follow = false;
+
+  function nearest(p) {
+    let best = null;
+    tracks.forEach((tr, ti) => {
+      for (let i = 0; i < tr.pts.length - 1; i++) {
+        const r = onSeg(p, tr.pts[i], tr.pts[i + 1]);
+        if (!best || r.d < best.d) best = { d: r.d, ti, i, t: r.t };
+      }
+      if (tr.pts.length === 1) { const d = dist(p, tr.pts[0]); if (!best || d < best.d) best = { d, ti, i: 0, t: 0 }; }
+    });
+    return best;
+  }
+
+  function markCovered(p, acc) {
+    const rr = Math.max(COVER_M, Math.min(acc || 0, 25));
+    let changed = false;
+    tracks.forEach((tr, ti) => {
+      const cs = covSet(ti);
+      tr.pts.forEach((q, i) => { if (!cs.has(i) && dist(p, q) <= rr) { cs.add(i); changed = true; } });
+    });
+    if (changed) { saveCovered(); drawTracks(); }
+  }
+
+  function updateStatus() {
+    const total = tracks.reduce((s, t) => s + t.pts.length, 0);
+    const cov = tracks.reduce((s, t, i) => s + covSet(i).size, 0);
+    const pct = total ? Math.round(cov / total * 100) : 0;
+    if (!tracks.length) { $('status').textContent = 'Загрузи GPX со Strava'; return; }
+    if (!me) {
+      $('status').textContent = `${tracks.length} трек(а), проверено ${pct}%`;
+      $('sub').textContent = 'Нажми «Где я», чтобы видеть себя на карте.';
+      return;
+    }
+    const n = nearest(me);
+    const tr = tracks[n.ti], a = tr.pts[n.i], b = tr.pts[n.i + 1] || a;
+    const t = a.t && b.t ? a.t + (b.t - a.t) * n.t : a.t;
+    const km = a.km + (b.km - a.km) * n.t;
+    $('status').textContent = `До трека ${fmtM(n.d)}`;
+    $('sub').textContent = `Ближайшая точка: ${fmtT(t)} · ${km.toFixed(2)} км от старта · «${tr.name}» · проверено ${pct}% · GPS ±${Math.round(me.acc)} м`;
+    const np = [a.lat + (b.lat - a.lat) * n.t, a.lon + (b.lon - a.lon) * n.t];
+    if (nearLine) nearLine.setLatLngs([[me.lat, me.lon], np]);
+    else nearLine = L.polyline([[me.lat, me.lon], np], { color: '#fff', weight: 2, dashArray: '2 6' }).addTo(map);
+  }
+
+  function onPos(pos) {
+    const c = pos.coords;
+    me = { lat: c.latitude, lon: c.longitude, acc: c.accuracy };
+    const ll = [me.lat, me.lon];
+    if (!meMarker) {
+      meMarker = L.marker(ll, { icon: meIcon, zIndexOffset: 1000 }).addTo(map);
+      accCircle = L.circle(ll, { radius: me.acc, color: '#3b82f6', weight: 1, fillOpacity: .12 }).addTo(map);
+      map.setView(ll, Math.max(map.getZoom(), 17));
+    } else { meMarker.setLatLng(ll); accCircle.setLatLng(ll).setRadius(me.acc); }
+    if (follow) map.panTo(ll);
+    if (me.acc <= 30) {
+      const last = trail[trail.length - 1];
+      if (!last || dist({ lat: last[0], lon: last[1] }, me) > 3) {
+        trail.push([+me.lat.toFixed(6), +me.lon.toFixed(6)]);
+        trailLine.setLatLngs(trail); store.set('trail', trail);
+      }
+      markCovered(me, me.acc);
+    }
+    updateStatus();
+  }
+
+  function startWatch() {
+    if (!navigator.geolocation) return hint('Браузер не даёт геолокацию.');
+    if (watchId !== null) { if (me) map.setView([me.lat, me.lon], Math.max(map.getZoom(), 17)); return; }
+    watchId = navigator.geolocation.watchPosition(onPos, e => {
+      hint(e.code === 1 ? 'Нет доступа к геолокации. Разреши его для этого сайта в настройках браузера.' : (me ? null : 'GPS пока не поймался, выйди на открытое место.'));
+    }, { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 });
+    startCompass();
+  }
+
+  // compass arrow (iOS needs permission from a tap)
+  function startCompass() {
+    const go = () => window.addEventListener('deviceorientation', e => {
+      const h = e.webkitCompassHeading ?? (e.absolute && e.alpha != null ? 360 - e.alpha : null);
+      const a = document.getElementById('arrow');
+      if (a && h != null) { a.style.display = 'block'; a.style.transform = `rotate(${h}deg)`; }
+    }, true);
+    const DO = window.DeviceOrientationEvent;
+    if (DO && typeof DO.requestPermission === 'function') DO.requestPermission().then(s => s === 'granted' && go()).catch(() => {});
+    else go();
+  }
+
+  let hintT;
+  function hint(msg) { if (!msg) return; const h = $('hint'); h.textContent = msg; h.style.display = 'block'; clearTimeout(hintT); hintT = setTimeout(() => h.style.display = 'none', 5000); }
+
+  // ---------- controls ----------
+  $('file').addEventListener('change', async e => {
+    const files = [...e.target.files]; let added = 0;
+    for (const f of files) {
+      const tr = parseGPX(await f.text(), f.name);
+      if (tr && tr.pts.length) { tracks.push(tr); added++; } else hint(`В «${f.name}» нет точек трека`);
+    }
+    e.target.value = '';
+    try { store.set('tracks', tracks); } catch {}
+    refreshAll(); fitAll();
+    if (added) hint(`Загружено: ${added}. Жёлтые кружки — где ты стоял, там чаще всего и выпадает.`);
+  });
+  $('locate').onclick = startWatch;
+  $('follow').onclick = () => { follow = !follow; $('follow').classList.toggle('on', follow); if (follow) startWatch(); };
+  $('sat').onclick = () => {
+    const on = map.hasLayer(sat);
+    if (on) { map.removeLayer(sat); osm.addTo(map); } else { map.removeLayer(osm); sat.addTo(map); }
+    $('sat').classList.toggle('on', !on);
+  };
+  $('stops').onclick = () => { showStops = !showStops; store.set('showStops', showStops); drawStops(); };
+  $('reset').onclick = () => {
+    if (!$('reset').dataset.armed) { $('reset').dataset.armed = 1; $('reset').textContent = 'Точно? Нажми ещё'; setTimeout(() => { delete $('reset').dataset.armed; $('reset').textContent = "Сброс проверки"; }, 3000); return; }
+    covered = {}; for (const k in covSets) delete covSets[k]; trail = [];
+    store.set('covered', covered); store.set('trail', trail); trailLine.setLatLngs([]);
+    delete $('reset').dataset.armed; $('reset').textContent = "Сброс проверки"; refreshAll();
+  };
+  $('clear').onclick = () => {
+    if (!$('clear').dataset.armed) { $('clear').dataset.armed = 1; $('clear').textContent = 'Точно? Нажми ещё'; setTimeout(() => { delete $('clear').dataset.armed; $('clear').textContent = 'Удалить треки'; }, 3000); return; }
+    tracks = []; covered = {}; for (const k in covSets) delete covSets[k];
+    store.set('tracks', tracks); store.set('covered', covered);
+    delete $('clear').dataset.armed; $('clear').textContent = 'Удалить треки'; refreshAll();
+  };
+
+  // tracks bundled next to the page: web/find/tracks.json  (["a.gpx","b.gpx"])
+  (async () => {
+    if (!tracks.length) {
+      try {
+        const list = await (await fetch('find/tracks.json', { cache: 'no-store' })).json();
+        for (const f of list) {
+          const tr = parseGPX(await (await fetch('find/' + f)).text(), f);
+          if (tr && tr.pts.length) tracks.push(tr);
+        }
+      } catch {}
+    }
+    refreshAll(); fitAll();
+  })();
+  $('stops').classList.toggle('on', showStops);
+}
+</script>
+</body>
+</html>
